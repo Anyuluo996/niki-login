@@ -1,0 +1,97 @@
+"""资产自拉取: 按内容文件名从官方 CDN 下载原图并转 webp 落盘。
+
+push 请求带资产清单(key → 源 URL),服务端对缺失项后台拉取 ——
+bot 侧不再下载/转换/上传任何资产文件,冷引导成本挪到服务端并异步化。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from collections.abc import Callable
+
+import aiohttp
+from PIL import Image
+
+from .constants import ASSET_SOURCE_ALLOWLIST
+from .utils.logger import logger
+
+_DOWNLOAD_TIMEOUT_S = 30.0
+_DOWNLOAD_CONCURRENCY = 16
+
+# 进行中的拉取 key: 重叠推送去重;失败移除, 下一次 push 的清单会再次列入(自然重试)
+_PENDING: set[str] = set()
+
+
+def _convert_png_bytes_to_webp(data: bytes, max_side: int = 256, quality: int = 80) -> bytes | None:
+    """原图字节 → webp 字节(与插件 image_service 同参数: 长边 256 / q80)。"""
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im = im.convert("RGBA")
+            width, height = im.size
+            if max(width, height) > max_side:
+                scale = max_side / max(width, height)
+                im = im.resize((max(1, round(width * scale)), max(1, round(height * scale))), Image.LANCZOS)
+            out = io.BytesIO()
+            im.save(out, format="WEBP", quality=quality)
+            return out.getvalue()
+    except Exception as err:
+        logger.warning(f"[NIKI-LOGIN] 资产转 webp 失败: {err!r}")
+        return None
+
+
+async def download_assets(items: list[tuple[str, str]], store_fn: Callable[[str, str, bytes], bool]) -> int:
+    """并发拉取 [(key, 源URL)] → 下载 → 转 webp → store_fn(folder, fname, bytes)。
+
+    key 形如 "cloth/xxx.webp";无论成败都移出 _PENDING —— 失败项在下一次
+    push 的缺失清单里会自然重试。store_fn 的 folder/fname 拆分在此完成。
+    """
+    ok = 0
+    sem = asyncio.Semaphore(_DOWNLOAD_CONCURRENCY)
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_S)) as session:
+
+        async def one(key: str, url: str) -> bool:
+            if not source_allowed(url):
+                # 路由入队时已过滤, 双保险
+                logger.warning(f"[NIKI-LOGIN] 资产源不在白名单, 跳过 {key}")
+                return False
+            try:
+                async with sem:
+                    async with session.get(url) as resp:
+                        if resp.status != 200:
+                            logger.debug(f"[NIKI-LOGIN] 资产下载 HTTP {resp.status}: {key}")
+                            return False
+                        raw = await resp.read()
+            except Exception as err:
+                logger.debug(f"[NIKI-LOGIN] 资产下载失败 {key}: {err!r}")
+                return False
+            loop = asyncio.get_running_loop()
+            webp = await loop.run_in_executor(None, _convert_png_bytes_to_webp, raw)
+            if webp is None:
+                return False
+            folder, _, fname = key.partition("/")
+            return bool(await loop.run_in_executor(None, store_fn, folder, fname, webp))
+
+        try:
+            results = await asyncio.gather(*(one(k, u) for k, u in items))
+            ok = sum(1 for r in results if r)
+        finally:
+            _PENDING.difference_update(k for k, _ in items)
+    logger.info(f"[NIKI-LOGIN] 资产自拉取完成: {ok}/{len(items)}")
+    return ok
+
+
+def source_allowed(url: str) -> bool:
+    """源 URL 是否在白名单(入队前过滤, 防止把任意 URL 塞给服务端拉取)。"""
+    parts = url.split("/")
+    host = parts[2] if len(parts) > 2 and "://" in url else ""
+    return host in ASSET_SOURCE_ALLOWLIST
+
+
+def queue_asset_downloads(items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """登记待拉取项(重叠推送去重), 返回实际新入队的子集;调用方 create_task(download_assets(...))."""
+    todo = [(k, u) for k, u in items if k not in _PENDING]
+    for k, _ in todo:
+        _PENDING.add(k)
+    return todo

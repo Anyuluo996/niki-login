@@ -82,11 +82,20 @@ def client():
         yield c
 
 
-def _push(client: TestClient, token: str = TOKEN, payload: dict | None = None, sig: str | None = None) -> dict:
+def _push(
+    client: TestClient,
+    token: str = TOKEN,
+    payload: dict | None = None,
+    sig: str | None = None,
+    assets: dict | None = None,
+    avatar_b64: str = "",
+) -> dict:
     ts = int(time.time())
     body = {
         "token": token,
         "payload": payload if payload is not None else _payload(),
+        "assets": assets or {},
+        "avatar_b64": avatar_b64,
         "ts": ts,
         "sig": sig if sig is not None else _sig(["gacha", token, str(ts)]),
     }
@@ -273,3 +282,69 @@ class TestBatchUpload:
         body = resp.json()
         assert body["stored"] == 0
         assert body["failed"] == ["cloth/huge.webp:bad_size"]
+
+
+class TestPullModel:
+    """资产清单自拉取: 缺失且有源 URL 的项由服务端后台拉取, bot 不再传文件。"""
+
+    def _payload_with_manifest(self):
+        payload = _payload()
+        assets = {
+            "avatar/101033914.png": "https://webstatic.papegames.com/avatar/101033914.png",
+            "cloth/c_a.webp": "https://webstatic.papegames.com/c_a.png",
+            "cloth/c_b.webp": "https://webstatic.papegames.com/c_b.png",
+            "suit/s_a.webp": "https://webstatic.papegames.com/s_a.png",
+        }
+        return payload, assets
+
+    def test_push_queues_missing_for_pull(self, client, monkeypatch):
+        queued_items: list[list[tuple[str, str]]] = []
+
+        async def fake_download(items, store_fn):
+            queued_items.append(list(items))
+            return len(items)
+
+        from nikilogin import gacha_pull
+
+        monkeypatch.setattr(gacha_pull, "download_assets", fake_download)
+        payload, assets = self._payload_with_manifest()
+        body = _push(client, payload=payload, assets=assets)
+        assert body["ok"] is True
+        assert body["pull_queued"] == 4  # 全部缺失且都有源 URL
+        assert body["missing"] == []
+        # 清单外的键不在拉取队列
+        assert all(k in assets for batch in queued_items for k, _ in batch)
+
+    def test_push_avatar_bytes_written(self, client):
+        payload, assets = self._payload_with_manifest()
+        ts = int(time.time())
+        resp = client.post(
+            "/niki/gacha/push",
+            json={
+                "token": TOKEN,
+                "payload": payload,
+                "assets": assets,
+                "avatar_b64": base64.b64encode(b"avatar-bin").decode(),
+                "ts": ts,
+                "sig": _sig(["gacha", TOKEN, str(ts)]),
+            },
+        )
+        assert resp.json()["ok"] is True
+        got = client.get("/niki/gacha/asset/avatar/101033914.png")
+        assert got.status_code == 200
+        assert got.content == b"avatar-bin"
+
+    def test_non_allowlisted_source_not_queued(self, client, monkeypatch):
+        from nikilogin import gacha_pull
+
+        async def fake_download(items, store_fn):
+            raise AssertionError("白名单外不应触发拉取")
+
+        monkeypatch.setattr(gacha_pull, "download_assets", fake_download)
+        payload, assets = self._payload_with_manifest()
+        assets["cloth/c_a.webp"] = "https://evil.example.com/c_a.png"
+        body = _push(client, payload=payload, assets=assets)
+        assert body["ok"] is True
+        # 白名单外的键回给插件(leftover), 不入拉取队列
+        assert "cloth/c_a.webp" in body["missing"]
+        assert body["pull_queued"] == 3

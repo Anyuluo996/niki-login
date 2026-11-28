@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 from pathlib import Path
@@ -16,7 +17,7 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 
-from .. import gacha
+from .. import gacha, gacha_pull
 from ..settings import settings
 from ..utils.logger import logger
 from ..utils.signature import verify as _verify_sig
@@ -108,6 +109,10 @@ class _PushPayload(BaseModel):
 
     token: str = Field(min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_\-]{16,64}$")
     payload: dict = Field(description="页面数据(资产 URL 用相对路径 /niki/gacha/asset/...)")
+    # 资产清单: key("cloth/xxx.webp") → 官方 CDN 源 URL;缺失项由服务端后台自拉取
+    assets: dict[str, str] = Field(default_factory=dict, description="资产清单, ≤2000 项")
+    # 用户头像(单个小文件, bot 直传字节 —— 服务端无从拉取)
+    avatar_b64: str = Field(default="", max_length=4 * 1024 * 1024)
     ts: int
     sig: str = Field(default="")
 
@@ -132,14 +137,40 @@ async def gacha_push(request: Request) -> JSONResponse:
 
     if not _sig_ok("gacha", item.token, item.ts, item.sig):
         return JSONResponse({"ok": False, "msg": "bad_signature"}, status_code=401, headers=_NO_STORE)
+    if len(item.assets) > 2000:
+        return JSONResponse({"ok": False, "msg": "too_many_assets"}, status_code=413, headers=_NO_STORE)
+
+    # 头像: bot 直传, 立即覆盖落盘(内容会变, store_asset 对 avatar 恒覆盖)
+    if item.avatar_b64:
+        try:
+            avatar = base64.b64decode(item.avatar_b64, validate=True)
+        except Exception:
+            avatar = b""
+        if avatar:
+            key = (item.payload.get("base", {}) or {}).get("avatar", "")
+            fname = key.rsplit("/", 1)[-1] if isinstance(key, str) else ""
+            if fname and _FNAME_RE.match(fname):
+                gacha.store_asset("avatar", fname, avatar)
 
     gacha.save_page(item.token, item.payload)
-    missing = gacha.missing_assets(_asset_key_list(item.payload))
+    keys = _asset_key_list(item.payload)
+    missing = gacha.missing_assets(keys)
+    # 有源 URL 且源在白名单的缺失项 → 后台自拉取;其余(无清单/源非法)回给插件
+    pullable = [(k, item.assets[k]) for k in missing if k in item.assets and gacha_pull.source_allowed(item.assets[k])]
+    if pullable:
+        queued = gacha_pull.queue_asset_downloads(pullable)
+        if queued:
+            asyncio.create_task(gacha_pull.download_assets(queued, gacha.store_asset))
+    pulled_keys = {k for k, _ in pullable}
+    leftover = [k for k in missing if k not in pulled_keys]
     logger.info(
         f"[NIKI-LOGIN] gacha push token={item.token[:6]}*** pools={len(item.payload.get('pools', []))} "
-        f"assets_missing={len(missing)}"
+        f"assets_missing={len(missing)} pull_queued={len(pullable)} leftover={len(leftover)}"
     )
-    return JSONResponse({"ok": True, "missing": missing, "ttl_s": gacha.GACHA_TTL_S}, headers=_NO_STORE)
+    return JSONResponse(
+        {"ok": True, "missing": leftover, "pull_queued": len(pullable), "ttl_s": gacha.GACHA_TTL_S},
+        headers=_NO_STORE,
+    )
 
 
 @router.post("/niki/gacha/asset")

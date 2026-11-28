@@ -11,3 +11,6 @@ PASSPORT_AES_KEY = "ZTM7fu0xYnzkE5Km"  # AES encryption key used by the web logi
 
 # 登录成功回传凭证的 area_id(与插件 passport_login 返回值一致)
 AREA_ID = 1
+
+# 抽卡资产自拉取的源站白名单: push 清单里的 URL 超出即拒绝(SSRF 防护)
+ASSET_SOURCE_ALLOWLIST = frozenset({"webstatic.papegames.com", "assets.papegames.com"})

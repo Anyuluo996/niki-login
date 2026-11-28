@@ -68,14 +68,15 @@ def known_assets() -> set[str]:
 
 
 def missing_assets(keys: list[str]) -> list[str]:
-    """算缺失清单。头像永远视为缺失: 会换内容而文件名不变(uid 固定),
-    每次推送都让 bot 重传(小文件), 服务端覆盖写 —— 否则首写永胜, 换头像永不更新。
-    图标/套装是内容寻址(URL 派生名), 常规去重;游戏侧同 URL 换图的极端场景
+    """算缺失清单(内容寻址正常去重)。
+
+    头像新鲜度不在清单层处理:头像由 bot 每次 push 直传字节(avatar_b64),
+    路由在算缺失前就已覆盖落盘 —— 这里的去重对 avatar 一视同仁。
+    图标/套装是内容寻址(URL 派生名);游戏侧同 URL 换图的极端场景
     依赖 core 本地版 mtime 自愈, 外置端接受冻结(成本远小于全量哈希)。
     """
     known = known_assets()
-    result = [k for k in keys if k not in known or k.startswith("avatar/")]
-    return list(dict.fromkeys(result))
+    return list(dict.fromkeys(k for k in keys if k not in known))
 
 
 def asset_path(folder: str, fname: str) -> Path | None:
