@@ -1,12 +1,13 @@
 """外置抽卡页面路由。
 
 读路径(浏览器, 公开): 页面壳 / 数据 / 资产 —— 与 core 本地版同形, 页面模板不变。
-写路径(bot, HMAC 签名): push 推 payload 并返回缺失资产清单, asset 逐个补传。
+写路径(bot, HMAC 签名): push 推 payload 并返回缺失资产清单, asset/assetBatch 补传资产。
 多 bot 共享:token 由各 bot 随机生成, 全局唯一;资产按内容文件名跨 bot 去重。
 """
 
 from __future__ import annotations
 
+import base64
 import re
 from pathlib import Path
 
@@ -161,6 +162,73 @@ async def gacha_asset_upload(request: Request, folder: str, fname: str, ts: int,
     if not gacha.store_asset(folder, fname, data):
         return JSONResponse({"ok": False, "msg": "store_failed"}, status_code=500, headers=_NO_STORE)
     return JSONResponse({"ok": True}, headers=_NO_STORE)
+
+
+# 批量上传: 每文件一次 EdgeOne→openresty 往返(~0.2s)在冷启动引导(数百文件)时是主要耗时,
+# 合批把 N 次往返压成 ceil(N/32) 次。单批 ≤ 32 文件 / 解码后总量 ≤ 12MB, 超限拆批发。
+class _BatchFile(BaseModel):
+    folder: str
+    fname: str
+    data_b64: str
+
+
+class _BatchBody(BaseModel):
+    files: list[_BatchFile] = Field(max_length=64)
+    ts: int
+    sig: str = Field(default="")
+
+
+_MAX_BATCH_BYTES = 12 * 1024 * 1024
+
+
+@router.post("/niki/gacha/assetBatch")
+async def gacha_asset_batch(request: Request) -> JSONResponse:
+    if not settings.shared_secret:
+        return JSONResponse({"ok": False, "msg": "signature_required"}, status_code=403, headers=_NO_STORE)
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > _MAX_BATCH_BYTES * 2:  # b64 膨胀 ~1.37x + JSON 壳
+        return JSONResponse({"ok": False, "msg": "batch_too_large"}, status_code=413, headers=_NO_STORE)
+    body = await request.body()
+    if len(body) > _MAX_BATCH_BYTES * 2:
+        return JSONResponse({"ok": False, "msg": "batch_too_large"}, status_code=413, headers=_NO_STORE)
+    try:
+        item = _BatchBody.model_validate_json(body)
+    except ValueError:
+        return JSONResponse({"ok": False, "msg": "bad_payload"}, status_code=400, headers=_NO_STORE)
+    # 批量签名只有两段: HMAC(secret, "gbatch|ts")(复用 _sig_ok 会多拼一段 token)
+    if not _verify_sig(
+        settings.shared_secret, ["gbatch", str(item.ts)], item.sig, ts=item.ts, ttl_s=settings.sig_ttl_s
+    ):
+        return JSONResponse({"ok": False, "msg": "bad_signature"}, status_code=401, headers=_NO_STORE)
+
+    stored, failed, total_bytes = 0, [], 0
+    for f in item.files:
+        if not _FOLDER_RE.match(f.folder):
+            failed.append(f"{f.folder}/{f.fname}:bad_folder")
+            continue
+        if not _FNAME_RE.match(f.fname) or ".." in f.fname:
+            failed.append(f"{f.folder}/{f.fname}:bad_fname")
+            continue
+        try:
+            data = base64.b64decode(f.data_b64, validate=True)
+        except Exception:
+            failed.append(f"{f.folder}/{f.fname}:bad_b64")
+            continue
+        if not data or len(data) > gacha.MAX_ASSET_BYTES:
+            failed.append(f"{f.folder}/{f.fname}:bad_size")
+            continue
+        total_bytes += len(data)
+        if total_bytes > _MAX_BATCH_BYTES:
+            failed.append(f"{f.folder}/{f.fname}:batch_overflow")
+            continue
+        if gacha.store_asset(f.folder, f.fname, data):
+            stored += 1
+        else:
+            failed.append(f"{f.folder}/{f.fname}:store_failed")
+    logger.info(
+        f"[NIKI-LOGIN] gacha 资产批传: {stored}/{len(item.files)} 失败={len(failed)} 共 {total_bytes // 1024}KB"
+    )
+    return JSONResponse({"ok": True, "stored": stored, "failed": failed}, headers=_NO_STORE)
 
 
 @router.get("/niki/gacha/asset/{folder}/{fname}")

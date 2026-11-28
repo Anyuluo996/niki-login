@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import base64
 import time
 
 import pytest
@@ -212,3 +213,63 @@ class TestAssetUpload:
         assert got_av.headers["cache-control"] == "public, max-age=86400"
         # 穿越形态被拒
         assert client.get("/niki/gacha/asset/cloth/..%2Frt.webp").status_code in (400, 404)
+
+
+class TestBatchUpload:
+    def test_batch_roundtrip(self, client):
+        files = [
+            {"folder": "cloth", "fname": f"b{i}.webp", "data_b64": base64.b64encode(b"w" * (i + 1)).decode()}
+            for i in range(40)
+        ]
+        ts = int(time.time())
+        resp = client.post(
+            "/niki/gacha/assetBatch",
+            json={"files": files, "ts": ts, "sig": _sig(["gbatch", str(ts)])},
+        )
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["stored"] == 40
+        # 服务端可读回任一文件
+        got = client.get("/niki/gacha/asset/cloth/b7.webp")
+        assert got.status_code == 200 and got.content == b"w" * 8
+        # 已入库的不再出现在缺失清单
+        keys = [f"cloth/b{i}.webp" for i in range(40)]
+        assert gacha_mod.missing_assets(keys) == []
+
+    def test_batch_requires_signature(self, client):
+        resp = client.post("/niki/gacha/assetBatch", json={"files": [], "ts": int(time.time()), "sig": "bad"})
+        assert resp.status_code == 401
+
+    def test_batch_per_file_failures_isolated(self, client):
+        files = [
+            {"folder": "cloth", "fname": "good.webp", "data_b64": base64.b64encode(b"x").decode()},
+            {"folder": "cloth", "fname": "../evil.webp", "data_b64": base64.b64encode(b"x").decode()},
+            {"folder": "other", "fname": "x.webp", "data_b64": base64.b64encode(b"x").decode()},
+            {"folder": "cloth", "fname": "broken.webp", "data_b64": "!!!not-b64!!!"},
+        ]
+        ts = int(time.time())
+        resp = client.post(
+            "/niki/gacha/assetBatch",
+            json={"files": files, "ts": ts, "sig": _sig(["gbatch", str(ts)])},
+        )
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["stored"] == 1
+        assert len(body["failed"]) == 3
+
+    def test_batch_rejects_oversize_file(self, client):
+        files = [
+            {
+                "folder": "cloth",
+                "fname": "huge.webp",
+                "data_b64": base64.b64encode(b"x" * (gacha_mod.MAX_ASSET_BYTES + 1)).decode(),
+            }
+        ]
+        ts = int(time.time())
+        resp = client.post(
+            "/niki/gacha/assetBatch",
+            json={"files": files, "ts": ts, "sig": _sig(["gbatch", str(ts)])},
+        )
+        body = resp.json()
+        assert body["stored"] == 0
+        assert body["failed"] == ["cloth/huge.webp:bad_size"]
