@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- auth token 在 URL 中,禁止随 Referer 发给第三方资源域名 -->
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="https://assets.papegames.com/nikkiweb/infinitynikki/infinitynikkistrategycn/_next/static/media/favicon.cff3fb99.ico">
+  <title>登录完成 · 无限暖暖</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      background: linear-gradient(160deg, #2a0a18 0%, #4a1030 50%, #1a050f 100%);
+      width: 100%;
+      min-height: 100vh;
+      overflow: hidden;
+      font-family: "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    /* 视频背景层 */
+    .bg-video {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 0;
+    }
+    /* 半透明遮罩 */
+    .bg-mask {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(ellipse at center, rgba(0,0,0,0.25) 0%, rgba(0,0,0,0.55) 100%);
+      z-index: 1;
+    }
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      position: relative;
+    }
+    main { position: relative; z-index: 2; width: 100%; display: flex; justify-content: center; }
+    .card {
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      border-radius: 24px;
+      padding: 48px 40px;
+      text-align: center;
+      max-width: 380px;
+      width: 100%;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+    }
+    .icon {
+      width: 72px;
+      height: 72px;
+      margin: 0 auto 20px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 36px;
+      color: #fff;
+      background: linear-gradient(135deg, #ffb74d 0%, #f57c00 100%);
+    }
+    .icon.ok { background: linear-gradient(135deg, #e91e63 0%, #c2185b 100%); }
+    .icon.fail { background: linear-gradient(135deg, #e53935 0%, #b71c1c 100%); }
+    .icon.wait { animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(0.92); opacity: 0.75; }
+    }
+    h1 {
+      color: #880e4f;
+      font-size: 22px;
+      margin-bottom: 10px;
+      font-weight: 600;
+    }
+    p {
+      color: #ad1457;
+      font-size: 14px;
+      line-height: 1.8;
+      opacity: 0.8;
+      white-space: pre-line;
+    }
+    .hint {
+      margin-top: 20px;
+      padding: 14px;
+      background: #fce4ec;
+      border-radius: 12px;
+      font-size: 13px;
+      color: #880e4f;
+    }
+    .hint a { color: #c2185b; }
+  </style>
+</head>
+<body>
+  <!-- 视频背景 -->
+  <video class="bg-video" autoplay muted loop playsinline preload="auto"
+         poster="https://assets.papegames.com/nikkiweb/infinitynikki/infinitynikkistrategycn/_next/static/media/favicon.cff3fb99.ico">
+    <!-- 想要视频背景: 放一个 bg.mp4 到本文件同目录即可; 加载失败自动落到下方深色渐变 -->
+    <source src="bg.mp4" type="video/mp4">
+  </video>
+  <div class="bg-mask"></div>
+
+  <main>
+    <div class="card">
+      <div class="icon wait" id="icon">⏳</div>
+      <h1 id="title">等待登录结果</h1>
+      <p id="desc">尚未完成验证, 请回到登录页提交</p>
+      <div class="hint" id="hint">
+        💡 完成后回到聊天窗口查看 bot 通知
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const AUTH = {{ auth | tojson }};
+
+    const ICON = document.getElementById('icon');
+    const TITLE = document.getElementById('title');
+    const DESC = document.getElementById('desc');
+    const HINT = document.getElementById('hint');
+
+    function render(icon, cls, title, desc, hint) {
+      ICON.textContent = icon;
+      ICON.className = 'icon ' + cls;
+      TITLE.textContent = title;
+      DESC.textContent = desc;
+      HINT.innerHTML = hint;
+    }
+
+    function showSuccess(msg) {
+      let desc = '登录验证已通过, 结果已同步到机器人';
+      desc += '\n可以关闭此页面回到对话';
+      if (msg && msg !== '登录成功') desc += '\n' + msg;
+      render('✔', 'ok', '登录完成', desc,
+        '💡 数据加载进度与结果以聊天窗口 bot 通知为准<br>回到聊天窗口试试: niki卡片 · niki抽卡 · niki刷新');
+    }
+
+    function showWaiting() {
+      render('⏳', 'wait', '等待登录', '尚未完成验证',
+        '💡 <a href="/niki/i/' + encodeURIComponent(AUTH) + '">回到登录页</a> 完成验证');
+    }
+
+    function showEnded() {
+      render('💬', '', '会话已结束', '登录链接已失效',
+        '💡 请回到聊天窗口重新发送 <b>niki登录</b>');
+    }
+
+    // 轮询参数:正常 2s 一轮,网络异常 3s 后重试;总量上限 10 分钟后按"会话已结束"兜底
+    const POLL_INTERVAL_MS = 2000;
+    const ERROR_RETRY_MS = 3000;
+    const POLL_MAX_MS = 10 * 60 * 1000;
+    const deadline = Date.now() + POLL_MAX_MS;
+
+    function scheduleRetry(delayMs) {
+      if (Date.now() + delayMs >= deadline) { showEnded(); return; }
+      setTimeout(poll, delayMs);
+    }
+
+    async function poll() {
+      let reply;
+      try {
+        // POST:CDN 对 POST 一律回源,避免会话状态被边缘缓存
+        reply = await fetch('/niki/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auth: AUTH }),
+        }).then((r) => r.json());
+      } catch (err) {
+        scheduleRetry(ERROR_RETRY_MS);
+        return;
+      }
+      if (reply.ok && reply.done) { showSuccess(reply.msg); return; }
+      if (!reply.ok) { showEnded(); return; }
+      showWaiting();
+      scheduleRetry(POLL_INTERVAL_MS);
+    }
+
+    if (AUTH) {
+      poll();
+    } else {
+      showEnded();
+    }
+  </script>
+</body>
+</html>

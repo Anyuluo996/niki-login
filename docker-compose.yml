@@ -1,0 +1,12 @@
+services:
+  niki-login:
+    build: .
+    image: niki-login:latest
+    container_name: niki-login
+    restart: unless-stopped
+    ports:
+      # 反代(nginx/caddy)同机转发时改绑 127.0.0.1 并把 TRUST_PROXY_HOPS 设为反代层数
+      - "7862:7862"
+    env_file:
+      - path: .env
+        required: false  # SHARED_SECRET 未设置时服务启动即报错退出, .env 实际必填
