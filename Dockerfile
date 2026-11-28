@@ -10,8 +10,9 @@ ENV PYTHONUNBUFFERED=1 \
 COPY pyproject.toml ./
 COPY nikilogin ./nikilogin
 
+# 固定 UID=1000: 宿主机卷挂载(gacha_assets)的属主可确定性 chown
 RUN pip install --no-cache-dir . \
-    && useradd --system --no-create-home niki \
+    && useradd -u 1000 --system --no-create-home niki \
     && chown -R niki:niki /app
 
 USER niki

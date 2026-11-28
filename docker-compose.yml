@@ -7,6 +7,9 @@ services:
     ports:
       # 反代(nginx/caddy)同机转发时改绑 127.0.0.1 并把 TRUST_PROXY_HOPS 设为反代层数
       - "7862:7862"
+    volumes:
+      # 资产持久化: 容器重建/换镜像不丢已拉取的资产(宿主机目录属主须为 UID 1000)
+      - ./gacha_assets:/app/gacha_assets
     env_file:
       - path: .env
         required: false  # SHARED_SECRET 未设置时服务启动即报错退出, .env 实际必填
