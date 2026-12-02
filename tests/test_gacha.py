@@ -348,3 +348,14 @@ class TestPullModel:
         # 白名单外的键回给插件(leftover), 不入拉取队列
         assert "cloth/c_a.webp" in body["missing"]
         assert body["pull_queued"] == 3
+
+
+def test_page_html_includes_evolution_display(client):
+    _push(client)
+    resp = client.get(f"/niki/gacha/{TOKEN}")
+    assert resp.status_code == 200
+    html = resp.text
+    assert "sanitizeEvo" in html
+    assert "次进化" in html
+    assert "card-evo" in html
+

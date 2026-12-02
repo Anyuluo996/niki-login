@@ -126,6 +126,7 @@ body {
 .cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    align-items: start;
     gap: 14px;
     margin-top: 12px;
 }
@@ -164,6 +165,19 @@ body {
 .card.missing .pic, .card.missing .pic-holder { opacity: 0.35; }
 .card-name { font-size: 14px; font-weight: bold; margin-top: 8px; line-height: 1.3; }
 .card-src { font-size: 10px; color: #a5967f; margin-top: 2px; }
+.card-evo { margin-top: 6px; text-align: center; }
+.evo-pill {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+    border-radius: 999px;
+    padding: 1px 8px;
+    line-height: 15px;
+}
+.evo-pill.max { background: #f3e4bd; border: 1px solid #d4af5a; color: #8a6116; }
+.evo-pill.on { background: #f6efe0; border: 1px solid #dfd0a8; color: #8e6c2a; }
+.evo-pill.zero { background: transparent; border: 1px solid transparent; color: #b0a388; font-weight: normal; }
 .card-meta {
     display: flex; align-items: center; justify-content: space-between;
     margin-top: 8px; padding: 7px 4px 0;
@@ -423,6 +437,14 @@ body {
         return sec;
     }
 
+    function sanitizeEvo(s) {
+        var rawTotal = Number(s.evolutionTotal);
+        var total = Number.isFinite(rawTotal) ? Math.max(0, Math.floor(rawTotal)) : 0;
+        var rawCount = Number(s.evolutionCount);
+        var count = Number.isFinite(rawCount) ? Math.max(0, Math.min(Math.floor(rawCount), total)) : 0;
+        return { count: count, total: total };
+    }
+
     function suitCard(s) {
         var touched = s.isCollected || s.touched;
         var card = el('article', 'card' + (touched ? '' : ' missing'));
@@ -445,6 +467,20 @@ body {
         card.appendChild(el('div', 'card-name', s.name || '未知套装'));
         card.appendChild(el('div', 'card-src', s.pool || ''));
 
+        var evo = sanitizeEvo(s);
+        var evoWrap = el('div', 'card-evo');
+        if (evo.total > 0) {
+            var stars = '';
+            for (var i = 0; i < evo.total; i += 1) {
+                stars += i < evo.count ? '★' : '☆';
+            }
+            var evoCls = evo.count >= evo.total ? 'max' : (evo.count > 0 ? 'on' : 'zero');
+            evoWrap.appendChild(el('span', 'evo-pill ' + evoCls, stars + ' ' + evo.count + '次进化'));
+        } else {
+            evoWrap.appendChild(el('span', 'evo-pill zero', '\u00A0'));
+        }
+        card.appendChild(evoWrap);
+
         var meta = el('div', 'card-meta');
         var draws = el('span', 'card-draws');
         draws.appendChild(document.createTextNode(String(s.totalDrawNum || 0) + ' '));
@@ -466,10 +502,11 @@ body {
         var d = el('div', 'detail');
         var sum = el('div', 'd-summary');
         sum.appendChild(el('b', null, '单件明细'));
+        var evo = sanitizeEvo(s);
+        var evoText = evo.total > 0 ? (' · 进化 ' + evo.count + '/' + evo.total) : '';
         sum.appendChild(document.createTextNode(
             ' · 已共鸣 ' + s.ownedClothCount + '/' + s.clothTotal + ' 件' +
-            ' · 单件均耗 ' + s.avgDrawNum + ' 抽' +
-            ' · 进化 ' + s.evolutionCount + '/' + s.evolutionTotal
+            ' · 单件均耗 ' + s.avgDrawNum + ' 抽' + evoText
         ));
         d.appendChild(sum);
 
