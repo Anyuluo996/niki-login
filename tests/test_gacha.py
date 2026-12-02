@@ -52,6 +52,10 @@ def _payload() -> dict:
                         "preview": "/niki/gacha/asset/suit/s_a.webp",
                         "totalDrawNum": 139,
                         "avgDrawNum": 14.9,
+                        "ownedClothCount": 1,
+                        "clothTotal": 2,
+                        "evolutionCount": 1,
+                        "evolutionTotal": 3,
                         "cloths": [
                             {"name": "头部", "image": "/niki/gacha/asset/cloth/c_a.webp", "owned": True},
                             {"name": "手部", "image": "/niki/gacha/asset/cloth/c_b.webp", "owned": False},
@@ -358,4 +362,27 @@ def test_page_html_includes_evolution_display(client):
     assert "sanitizeEvo" in html
     assert "次进化" in html
     assert "card-evo" in html
+
+
+def test_page_html_share_engine_safety_contract(client):
+    _push(client)
+    resp = client.get(f"/niki/gacha/{TOKEN}")
+    assert resp.status_code == 200
+    html = resp.text
+    # 隐私与零外链约束
+    assert 'name="referrer" content="no-referrer"' in html
+    assert "<script src=" not in html
+    assert "html2canvas" not in html
+    assert "__nikiShareStats" not in html
+    # 关键健壮性守卫: 原生绘制 / 惰性明细 / 跨域检查 / 显存释放 / 降级编码 / 移动端预览弹窗
+    for marker in (
+        "drawShareCanvas",
+        "detailBuilt",
+        "isSameOriginUrl",
+        "releaseCanvas",
+        "dataUrlToBlob",
+        "openShareModal",
+    ):
+        assert marker in html
+
 

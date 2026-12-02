@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<!-- 页面 URL 带会话 token, 不能随 Referer 发给第三方资源域名(html2canvas CDN 等) -->
+<!-- 页面 URL 带会话 token, 避免 Referer 泄露给任何外部资源域名 -->
 <meta name="referrer" content="no-referrer">
 <title>NIKI COUTURE · 共鸣艺术刊</title>
 <style>
@@ -190,7 +190,7 @@ body {
 .chip.part { background: #efe9d8; color: #9a8c6a; }
 
 /* 单件明细(点击展开) */
-.detail { display: none; text-align: left; margin-top: 10px; border-top: 1px solid #e8e0c8; padding-top: 10px; }
+.detail { display: none; text-align: left; margin-top: 10px; border-top: 1px solid #e8e0c8; padding-top: 10px; cursor: default; }
 .card.open .detail { display: block; }
 .d-summary { font-size: 11px; color: #9a8c6a; margin-bottom: 8px; }
 .d-summary b { color: #6d5f42; }
@@ -239,6 +239,21 @@ body {
     box-shadow: 0 4px 16px rgba(0,0,0,0.25);
     z-index: 99;
 }
+#share-modal {
+    position: fixed; inset: 0; background: rgba(24, 20, 14, 0.78);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 16px; z-index: 120;
+}
+#share-modal[hidden] { display: none; }
+.share-box {
+    max-width: min(94vw, 560px); max-height: 90vh;
+    background: #f9f6ec; border: 1px solid #d9cfb4; border-radius: 12px;
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
+}
+.share-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: #6d5f42; }
+.share-bar-actions { display: flex; gap: 8px; }
+.share-img-wrap { overflow: auto; max-height: 76vh; border-radius: 8px; background: #efeadb; text-align: center; }
+.share-img-wrap img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 @media (max-width: 560px) {
     .paper { padding: 20px 14px 16px; }
     .brand { letter-spacing: 6px; }
@@ -291,12 +306,24 @@ body {
 </div>
 
 <div id="toast" hidden></div>
+<div id="share-modal" hidden>
+    <div class="share-box">
+        <div class="share-bar">
+            <span>长按下方图片可保存或转发</span>
+            <div class="share-bar-actions">
+                <button class="chip-btn" id="share-modal-dl" type="button">下载</button>
+                <button class="chip-btn on" id="share-modal-close" type="button">关闭</button>
+            </div>
+        </div>
+        <div class="share-img-wrap"><img id="share-modal-img" alt="分享图片预览"></div>
+    </div>
+</div>
 
 <script>
 (function () {
     'use strict';
 
-    var state = { data: null, filter: 'all' };
+    var state = { data: null, filter: 'all', openKeys: {}, shareCache: null, sharing: false };
     var app = document.getElementById('app');
     var loading = document.getElementById('loading');
     var expiredBox = document.getElementById('expired');
@@ -309,12 +336,17 @@ body {
     }
 
     var toastTimer = null;
-    function toast(msg) {
+    function toast(msg, persistent) {
         var t = document.getElementById('toast');
         t.textContent = msg;
         t.hidden = false;
-        if (toastTimer) clearTimeout(toastTimer);
-        toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
+        if (toastTimer) {
+            clearTimeout(toastTimer);
+            toastTimer = null;
+        }
+        if (!persistent) {
+            toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
+        }
     }
 
     function showExpired() {
@@ -342,14 +374,17 @@ body {
     }
 
     function totalStats() {
-        var s = { total: 0, owned: 0, totalDraws: 0, collected: 0 };
+        var s = { total: 0, owned: 0, totalDraws: 0, collected: 0, evoCount: 0, evoTotal: 0 };
         (state.data.pools || []).forEach(function (p) {
             // 星冕分组的套装已并入限定五星, 跳过避免重复计数
             if (p.key === 'limited_8') { return; }
-            s.total += p.stats.total;
-            s.owned += p.stats.owned;
-            s.totalDraws += p.stats.totalDraws;
-            s.collected += p.stats.collected;
+            var st = p.stats || {};
+            s.total += st.total || 0;
+            s.owned += st.owned || 0;
+            s.totalDraws += st.totalDraws || 0;
+            s.collected += st.collected || 0;
+            s.evoCount += st.evolutionCount || 0;
+            s.evoTotal += st.evolutionTotal || 0;
         });
         s.avgDraws = s.collected ? Math.round(s.totalDraws / s.collected * 10) / 10 : 0;
         return s;
@@ -383,7 +418,8 @@ body {
         [
             [String(t.totalDraws), '全池总抽数'],
             [t.owned + ' / ' + t.total, '齐套达成率'],
-            [String(t.avgDraws), '单件均耗抽数']
+            [String(t.avgDraws), '单件均耗抽数'],
+            [t.evoCount + ' / ' + t.evoTotal, '累计进化']
         ].forEach(function (pair) {
             var cell = el('div', 'cs-cell');
             var num = el('div', 'cs-num');
@@ -430,8 +466,8 @@ body {
         sec.appendChild(head);
 
         var grid = el('div', 'cards');
-        (p.suits || []).forEach(function (s) {
-            grid.appendChild(suitCard(s));
+        (p.suits || []).forEach(function (s, idx) {
+            grid.appendChild(suitCard(s, p.key, idx));
         });
         sec.appendChild(grid);
         return sec;
@@ -445,11 +481,12 @@ body {
         return { count: count, total: total };
     }
 
-    function suitCard(s) {
+    function suitCard(s, poolKey, idx) {
         var touched = s.isCollected || s.touched;
         var card = el('article', 'card' + (touched ? '' : ' missing'));
         card.dataset.level = String(s.level || 5);
         card.dataset.owned = s.isCollected ? '1' : '0';
+        var openKey = poolKey + ':' + idx;
 
         if (s.preview) {
             var pic = el('img', 'pic');
@@ -486,14 +523,25 @@ body {
         draws.appendChild(document.createTextNode(String(s.totalDrawNum || 0) + ' '));
         draws.appendChild(el('small', null, '抽'));
         meta.appendChild(draws);
-        var complete = s.clothTotal > 0 && s.ownedClothCount >= s.clothTotal;
+        var ownedCnt = s.ownedClothCount || 0;
+        var clothTotal = s.clothTotal || 0;
+        var complete = clothTotal > 0 && ownedCnt >= clothTotal;
         meta.appendChild(el('span', 'chip ' + (complete ? 'ok' : 'part'),
-            complete ? '齐套✓' : s.ownedClothCount + '/' + s.clothTotal + '件'));
+            complete ? '齐套✓' : ownedCnt + '/' + clothTotal + '件'));
         card.appendChild(meta);
 
-        card.appendChild(detailBox(s));
-        card.addEventListener('click', function () {
-            card.classList.toggle('open');
+        // 单件明细改为点击首次展开时惰性挂载, 避免首屏注入上千个隐藏 DOM/<img> 节点
+        var detailBuilt = false;
+        card.addEventListener('click', function (e) {
+            if (e && e.target && e.target.closest && e.target.closest('.detail')) return;
+            if (!detailBuilt) {
+                card.appendChild(detailBox(s));
+                detailBuilt = true;
+            }
+            var opened = card.classList.toggle('open');
+            if (opened) state.openKeys[openKey] = true;
+            else delete state.openKeys[openKey];
+            state.shareCache = null;
         });
         return card;
     }
@@ -505,8 +553,8 @@ body {
         var evo = sanitizeEvo(s);
         var evoText = evo.total > 0 ? (' · 进化 ' + evo.count + '/' + evo.total) : '';
         sum.appendChild(document.createTextNode(
-            ' · 已共鸣 ' + s.ownedClothCount + '/' + s.clothTotal + ' 件' +
-            ' · 单件均耗 ' + s.avgDrawNum + ' 抽' + evoText
+            ' · 已共鸣 ' + (s.ownedClothCount || 0) + '/' + (s.clothTotal || 0) + ' 件' +
+            ' · 单件均耗 ' + (s.avgDrawNum || 0) + ' 抽' + evoText
         ));
         d.appendChild(sum);
 
@@ -542,22 +590,26 @@ body {
                 btns.forEach(function (b) { b.classList.remove('on'); });
                 btn.classList.add('on');
                 state.filter = btn.dataset.f;
+                state.shareCache = null;
                 applyFilter();
             });
         });
         document.getElementById('share-btn').addEventListener('click', shareImage);
     }
 
-    function matchesFilter(card) {
-        var f = state.filter;
-        if (f === 'all') return true;
+    function matchesSuitFilter(level, isOwned, filter) {
+        if (filter === 'all') return true;
         // 五星筛选含星冕(level 8): 限定五星分组已并入星冕池, 与段头统计口径一致
-        if (f === '5') return card.dataset.level === '5' || card.dataset.level === '8';
-        if (f === '8') return card.dataset.level === '8';
-        if (f === '4') return card.dataset.level === '4';
-        if (f === 'owned') return card.dataset.owned === '1';
-        if (f === 'missing') return card.dataset.owned === '0';
+        if (filter === '5') return level === '5' || level === '8';
+        if (filter === '8') return level === '8';
+        if (filter === '4') return level === '4';
+        if (filter === 'owned') return isOwned;
+        if (filter === 'missing') return !isOwned;
         return true;
+    }
+
+    function matchesFilter(card) {
+        return matchesSuitFilter(card.dataset.level, card.dataset.owned === '1', state.filter);
     }
 
     function applyFilter() {
@@ -572,102 +624,846 @@ body {
         });
     }
 
-    // ----------------------------- 分享图片 -----------------------------
+    // ----------------------------- 分享图片 (原生 Canvas 2D 直绘) -----------------------------
 
-    var CDNS = [
-        'https://lib.baomitu.com/html2canvas/1.4.1/html2canvas.min.js',
-        'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
-        'https://cdn.staticfile.org/html2canvas/1.4.1/html2canvas.min.js'
-    ];
+    var SANS = '"MiSans", "PingFang SC", "Microsoft YaHei", sans-serif';
+    var SERIF = '"Noto Serif SC", "Source Han Serif SC", "STSong", "SimSun", serif';
+    var FILTER_LABELS = {
+        all: '全池典藏名录',
+        '5': '五星典藏名录',
+        '8': '星冕典藏名录',
+        '4': '四星典藏名录',
+        owned: '已齐套典藏名录',
+        missing: '未齐套典藏名录'
+    };
 
-    function ensureLib() {
-        if (window.html2canvas) return Promise.resolve();
-        return new Promise(function (resolve, reject) {
-            var i = 0;
-            function next() {
-                if (i >= CDNS.length) { reject(new Error('lib')); return; }
-                var s = document.createElement('script');
-                s.src = CDNS[i++];
-                s.onload = function () {
-                    if (window.html2canvas) resolve(); else next();
-                };
-                s.onerror = next;
-                document.head.appendChild(s);
-            }
-            next();
+    function nextFrame() {
+        return new Promise(function (res) {
+            if (window.requestAnimationFrame) requestAnimationFrame(function () { res(); });
+            else setTimeout(res, 16);
         });
     }
 
-    function waitImages(timeoutMs) {
-        // 只等可见图: 收起的单件明细/被筛选隐藏的卡片(display:none)不会
-        // 被截进图, 强制 eager 反而要白等上千张隐藏图下载
-        var imgs = Array.prototype.slice.call(document.querySelectorAll('#app img'))
-            .filter(function (img) { return img.offsetParent !== null; });
-        imgs.forEach(function (img) { img.loading = 'eager'; });
-        var deadline = Date.now() + timeoutMs;
-        return Promise.all(imgs.map(function (img) {
-            if (img.complete) return null;
-            return new Promise(function (res) {
-                var done = function () { img.onload = null; img.onerror = null; res(null); };
-                img.onload = done;
-                img.onerror = done;
-                if (Date.now() > deadline) res(null);
-                else setTimeout(done, Math.max(100, deadline - Date.now()));
+    function roundRectPath(ctx, x, y, w, h, r) {
+        var rr = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + rr, y);
+        ctx.arcTo(x + w, y, x + w, y + h, rr);
+        ctx.arcTo(x + w, y + h, x, y + h, rr);
+        ctx.arcTo(x, y + h, x, y, rr);
+        ctx.arcTo(x, y, x + w, y, rr);
+        ctx.closePath();
+    }
+
+    function fitText(ctx, text, maxW) {
+        var s = String(text || '');
+        if (!s || ctx.measureText(s).width <= maxW) return s;
+        var lo = 0, hi = s.length;
+        while (lo < hi) {
+            var mid = (lo + hi + 1) >> 1;
+            if (ctx.measureText(s.slice(0, mid) + '…').width <= maxW) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo > 0 ? s.slice(0, lo) + '…' : '…';
+    }
+
+    function drawImageCover(ctx, img, dx, dy, dw, dh) {
+        if (!img || !img.naturalWidth || !img.naturalHeight) return false;
+        var sw = img.naturalWidth, sh = img.naturalHeight;
+        var srcRatio = sw / sh, dstRatio = dw / dh;
+        var sx = 0, sy = 0, cw = sw, ch = sh;
+        if (srcRatio > dstRatio) {
+            cw = sh * dstRatio;
+            sx = (sw - cw) / 2;
+        } else if (srcRatio < dstRatio) {
+            ch = sw / dstRatio;
+            sy = (sh - ch) / 2;
+        }
+        try {
+            ctx.drawImage(img, sx, sy, cw, ch, dx, dy, dw, dh);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function drawCircleImg(ctx, img, cx, cy, r, borderCol, borderW, alpha, holderText) {
+        ctx.save();
+        if (alpha < 1) ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#efe8d5';
+        ctx.fill();
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.clip();
+        var drawn = drawImageCover(ctx, img, cx - r, cy - r, r * 2, r * 2);
+        ctx.restore();
+        if (!drawn && holderText) {
+            ctx.fillStyle = '#b3a482';
+            ctx.font = '11px ' + SANS;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(holderText, cx, cy);
+        }
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.lineWidth = borderW;
+        ctx.strokeStyle = borderCol;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function isSameOriginUrl(url) {
+        try {
+            return new URL(url, location.href).origin === location.origin;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function loadImagesForShare(urls, onProgress) {
+        var map = {};
+        // 仅 0ms 复用同源或显式 CORS 的已完成 DOM 位图, 避免跨域图污染画布导致导出抛 SecurityError
+        var domImgs = document.querySelectorAll('#app img');
+        for (var i = 0; i < domImgs.length; i += 1) {
+            var di = domImgs[i];
+            if (di.complete && di.naturalWidth > 0 && (isSameOriginUrl(di.src) || di.crossOrigin === 'anonymous')) {
+                var rawSrc = di.getAttribute('src');
+                if (rawSrc) map[rawSrc] = di;
+                if (di.src) map[di.src] = di;
+            }
+        }
+
+        var missing = [];
+        var seen = {};
+        for (var j = 0; j < urls.length; j += 1) {
+            var u = urls[j];
+            if (!u || seen[u]) continue;
+            seen[u] = true;
+            if (!map[u]) missing.push(u);
+        }
+        if (!missing.length) return Promise.resolve(map);
+
+        var total = missing.length;
+        var done = 0;
+        var cursor = 0;
+        var lastTick = 0;
+        var CONCURRENCY = 12;
+        var hardDeadline = Date.now() + 22000;
+
+        function report() {
+            var now = Date.now();
+            if (onProgress && (done === total || now - lastTick >= 120)) {
+                lastTick = now;
+                onProgress(done, total);
+            }
+        }
+
+        function loadOne(url) {
+            var remain = hardDeadline - Date.now();
+            if (remain <= 200) {
+                done += 1;
+                report();
+                return Promise.resolve();
+            }
+            return new Promise(function (resolve) {
+                var img = new Image();
+                if (!isSameOriginUrl(url)) img.crossOrigin = 'anonymous';
+                var settled = false;
+                var timer = setTimeout(function () { finish(false); }, Math.min(6000, remain));
+                function finish(ok) {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    img.onload = null;
+                    img.onerror = null;
+                    if (ok && img.naturalWidth > 0) map[url] = img;
+                    done += 1;
+                    report();
+                    resolve();
+                }
+                img.onload = function () {
+                    if (img.decode) {
+                        img.decode().then(function () { finish(true); }, function () { finish(true); });
+                    } else {
+                        finish(true);
+                    }
+                };
+                img.onerror = function () { finish(false); };
+                img.src = url;
             });
-        }));
+        }
+
+        function worker() {
+            if (cursor >= missing.length || Date.now() >= hardDeadline) return Promise.resolve();
+            var u = missing[cursor++];
+            return loadOne(u).then(worker);
+        }
+
+        report();
+        var workers = [];
+        var n = Math.min(CONCURRENCY, missing.length);
+        for (var w = 0; w < n; w += 1) workers.push(worker());
+        return Promise.all(workers).then(function () { return map; });
+    }
+
+    function collectVisiblePools(filterSnap) {
+        var out = [];
+        (state.data.pools || []).forEach(function (p) {
+            var visibleSuits = [];
+            (p.suits || []).forEach(function (s, idx) {
+                if (matchesSuitFilter(String(s.level || 5), Boolean(s.isCollected), filterSnap)) {
+                    visibleSuits.push({ suit: s, openKey: p.key + ':' + idx });
+                }
+            });
+            if (visibleSuits.length) {
+                out.push({ pool: p, items: visibleSuits });
+            }
+        });
+        return out;
+    }
+
+    function computeShareLayout(visiblePools, openSnap) {
+        var PAD_OUTER = 24;
+        var PAPER_W = 880;
+        var PAD_X = 26;
+        var INNER_W = PAPER_W - PAD_X * 2; // 828
+        var COLS = 4;
+        var GAP = 14;
+        var CARD_W = Math.floor((INNER_W - GAP * (COLS - 1)) / COLS); // 196
+        var CARD_H = 228;
+        var CLOTH_COLS = 11;
+        var CLOTH_SIZE = 62;
+        var CLOTH_GAP = 10;
+        var CLOTH_PAD_X = Math.floor((INNER_W - (CLOTH_COLS * CLOTH_SIZE + (CLOTH_COLS - 1) * CLOTH_GAP)) / 2);
+
+        var y = PAD_OUTER + 28; // 刊头起点
+        var headerY = y;
+        y += 14 + 12 + 44 + 8 + 18 + 16 + 6; // mast + brand + tagline + rules
+        var curatorY = y;
+        var curatorH = 78;
+        y += curatorH + 22;
+
+        var sections = [];
+        visiblePools.forEach(function (vp) {
+            var secY = y;
+            y += 32; // pool-head + margin
+            var rows = [];
+            for (var i = 0; i < vp.items.length; i += COLS) {
+                var slice = vp.items.slice(i, i + COLS);
+                var rowY = y;
+                y += CARD_H + GAP;
+                var details = [];
+                slice.forEach(function (entry) {
+                    if (openSnap[entry.openKey]) {
+                        var cloths = entry.suit.cloths || [];
+                        var dh = cloths.length
+                            ? (36 + Math.ceil(cloths.length / CLOTH_COLS) * CLOTH_SIZE + (Math.ceil(cloths.length / CLOTH_COLS) - 1) * CLOTH_GAP + 14)
+                            : 56;
+                        details.push({ suit: entry.suit, y: y, h: dh });
+                        y += dh + GAP;
+                    }
+                });
+                rows.push({ y: rowY, items: slice, details: details });
+            }
+            y += 12;
+            sections.push({ pool: vp.pool, y: secY, rows: rows });
+        });
+
+        if (!sections.length) {
+            y += 72;
+        }
+
+        var footY = y + 8;
+        var paperH = footY + 46 - PAD_OUTER;
+        var totalH = paperH + PAD_OUTER * 2;
+        var totalW = PAPER_W + PAD_OUTER * 2;
+
+        return {
+            PAD_OUTER: PAD_OUTER, PAPER_W: PAPER_W, PAD_X: PAD_X, INNER_W: INNER_W,
+            COLS: COLS, GAP: GAP, CARD_W: CARD_W, CARD_H: CARD_H,
+            CLOTH_COLS: CLOTH_COLS, CLOTH_SIZE: CLOTH_SIZE, CLOTH_GAP: CLOTH_GAP, CLOTH_PAD_X: CLOTH_PAD_X,
+            headerY: headerY, curatorY: curatorY, curatorH: curatorH,
+            sections: sections, footY: footY, paperH: paperH, totalW: totalW, totalH: totalH
+        };
+    }
+
+    function releaseCanvas(c) {
+        if (c) {
+            c.width = 0;
+            c.height = 0;
+        }
+    }
+
+    function drawShareCanvas(layout, imgMap, filterSnap) {
+        var MAX_PIXELS = 14000000;
+        var MAX_DIM = 14000;
+        var rawDpr = Math.min(
+            2,
+            MAX_DIM / Math.max(layout.totalW, layout.totalH),
+            Math.sqrt(MAX_PIXELS / (layout.totalW * layout.totalH))
+        );
+        // 严格遵守 MAX_DIM / MAX_PIXELS 硬上限, 不向上抬 dpr 防止超长图在 iOS/WebView 出白图
+        var dpr = Math.min(2, Math.floor(rawDpr * 100) / 100);
+        if (!(dpr > 0)) dpr = 0.25;
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.min(MAX_DIM, Math.round(layout.totalW * dpr)));
+        canvas.height = Math.max(1, Math.min(MAX_DIM, Math.round(layout.totalH * dpr)));
+        var ctx = canvas.getContext('2d');
+        if (!ctx) {
+            releaseCanvas(canvas);
+            throw new Error('ctx');
+        }
+        ctx.scale(dpr, dpr);
+        ctx.textBaseline = 'top';
+
+        var d = state.data;
+        var b = d.base || {};
+        var t = totalStats();
+        var px = layout.PAD_OUTER;
+        var py = layout.PAD_OUTER;
+        var ix = px + layout.PAD_X;
+        var iw = layout.INNER_W;
+
+        // 外背景 + 纸张
+        ctx.fillStyle = '#efeadb';
+        ctx.fillRect(0, 0, layout.totalW, layout.totalH);
+        ctx.fillStyle = '#f9f6ec';
+        ctx.fillRect(px, py, layout.PAPER_W, layout.paperH);
+        ctx.strokeStyle = '#d9cfb4';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(px + 0.5, py + 0.5, layout.PAPER_W - 1, layout.paperH - 1);
+
+        // 刊头
+        var hy = layout.headerY;
+        ctx.fillStyle = '#9a8c6a';
+        ctx.font = 'bold 10px ' + SANS;
+        ctx.textAlign = 'left';
+        ctx.fillText('HAUTE COUTURE ARCHIVE', ix, hy);
+        ctx.textAlign = 'center';
+        ctx.fillText('VOL. 2026 // ' + (d.generatedAt || ''), px + layout.PAPER_W / 2, hy);
+        ctx.textAlign = 'right';
+        ctx.fillText('AUTHENTICATED', ix + iw, hy);
+
+        ctx.fillStyle = '#2e2a22';
+        ctx.font = 'bold 40px ' + SERIF;
+        ctx.textAlign = 'center';
+        ctx.fillText('N I K I   C O U T U R E', px + layout.PAPER_W / 2, hy + 20);
+
+        ctx.fillStyle = '#ab8a55';
+        ctx.font = '13px ' + SERIF;
+        ctx.fillText('共 鸣 艺 术 刊  ·  ' + (FILTER_LABELS[filterSnap] || FILTER_LABELS.all), px + layout.PAPER_W / 2, hy + 72);
+
+        var ruleY = hy + 98;
+        ctx.fillStyle = '#2e2a22';
+        ctx.fillRect(ix, ruleY, iw, 3);
+        ctx.fillRect(ix, ruleY + 5, iw, 1);
+
+        // 策展人条
+        var cy = layout.curatorY;
+        roundRectPath(ctx, ix, cy, iw, layout.curatorH, 10);
+        ctx.fillStyle = '#ece5d2';
+        ctx.fill();
+        ctx.strokeStyle = '#d9cfb4';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        drawCircleImg(ctx, b.avatar ? imgMap[b.avatar] : null, ix + 16 + 25, cy + layout.curatorH / 2, 25, '#ab8a55', 2, 1, '');
+
+        var statPairs = [
+            [String(t.totalDraws), '全池总抽数'],
+            [t.owned + ' / ' + t.total, '齐套达成率'],
+            [String(t.avgDraws), '单件均耗抽数'],
+            [t.evoCount + ' / ' + t.evoTotal, '累计进化']
+        ];
+        var cellW = 104;
+        var statsStartX = ix + iw - 12 - statPairs.length * cellW;
+        var whoX = ix + 16 + 50 + 12;
+        var whoMaxW = Math.max(80, statsStartX - whoX - 10);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#ab8a55';
+        ctx.font = 'bold 10px ' + SANS;
+        ctx.fillText('CURATED BY · 典藏策展人', whoX, cy + 13);
+        ctx.fillStyle = '#2e2a22';
+        ctx.font = 'bold 18px ' + SANS;
+        ctx.fillText(fitText(ctx, b.nickname || '未知', whoMaxW), whoX, cy + 28);
+        ctx.fillStyle = '#9a8c6a';
+        ctx.font = '11px ' + SANS;
+        ctx.fillText(fitText(ctx, 'UID: ' + (b.uid || '—') + ' · 等级 Lv.' + (b.level || 0), whoMaxW), whoX, cy + 52);
+
+        statPairs.forEach(function (pair, si) {
+            var sx = statsStartX + si * cellW;
+            ctx.fillStyle = '#d3c8aa';
+            ctx.fillRect(sx, cy + 16, 1, layout.curatorH - 32);
+            var cxCell = sx + cellW / 2;
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#2e2a22';
+            var fontSize = 20;
+            ctx.font = 'bold ' + fontSize + 'px ' + SANS;
+            while (fontSize > 13 && ctx.measureText(pair[0]).width > cellW - 12) {
+                fontSize -= 2;
+                ctx.font = 'bold ' + fontSize + 'px ' + SANS;
+            }
+            ctx.fillText(fitText(ctx, pair[0], cellW - 10), cxCell, cy + 18 + (20 - fontSize) / 2);
+            ctx.fillStyle = '#9a8c6a';
+            ctx.font = '10px ' + SANS;
+            ctx.fillText(pair[1], cxCell, cy + 47);
+        });
+
+        // 卡池与卡片
+        if (!layout.sections.length) {
+            ctx.fillStyle = '#9a8c6a';
+            ctx.font = '14px ' + SANS;
+            ctx.textAlign = 'center';
+            ctx.fillText('当前筛选条件下暂无套装', px + layout.PAPER_W / 2, cy + layout.curatorH + 40);
+        }
+
+        layout.sections.forEach(function (sec) {
+            var p = sec.pool;
+            var st = p.stats || {};
+            ctx.textAlign = 'right';
+            ctx.fillStyle = '#9a8c6a';
+            ctx.font = '12px ' + SANS;
+            var statText = (st.owned || 0) + '/' + (st.total || 0) + ' 套 · 总抽数 ' + (st.totalDraws || 0) +
+                ' · 单件均耗 ' + (st.avgDraws || 0) +
+                ' · 进化 ' + (st.evolutionCount || 0) + '/' + (st.evolutionTotal || 0);
+            var statW = Math.min(iw * 0.62, ctx.measureText(statText).width);
+            ctx.fillText(fitText(ctx, statText, iw * 0.62), ix + iw, sec.y + 5);
+
+            var leftBudget = Math.max(80, iw - statW - 16);
+            ctx.textAlign = 'left';
+            ctx.fillStyle = '#2e2a22';
+            ctx.font = 'bold 19px ' + SERIF;
+            var labelText = fitText(ctx, p.label || '', leftBudget);
+            ctx.fillText(labelText, ix, sec.y);
+            var labelW = ctx.measureText(labelText).width;
+            var subBudget = leftBudget - labelW - 4;
+            if (p.subtitle && subBudget >= 48) {
+                ctx.fillStyle = '#ab8a55';
+                ctx.font = '11px ' + SANS;
+                ctx.fillText(fitText(ctx, ' · ' + p.subtitle, subBudget), ix + labelW + 2, sec.y + 6);
+            }
+
+            sec.rows.forEach(function (row) {
+                row.items.forEach(function (entry, ci) {
+                    var s = entry.suit;
+                    var x = ix + ci * (layout.CARD_W + layout.GAP);
+                    var y = row.y;
+                    var w = layout.CARD_W;
+                    var h = layout.CARD_H;
+                    var touched = s.isCollected || s.touched;
+
+                    roundRectPath(ctx, x, y, w, h, 12);
+                    ctx.fillStyle = '#fffdf4';
+                    ctx.fill();
+                    ctx.strokeStyle = '#e3dac2';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+
+                    drawCircleImg(
+                        ctx,
+                        s.preview ? imgMap[s.preview] : null,
+                        x + w / 2,
+                        y + 12 + 52,
+                        52,
+                        '#d5c8a2',
+                        2,
+                        touched ? 1 : 0.35,
+                        '无预览'
+                    );
+
+                    ctx.textAlign = 'center';
+                    ctx.fillStyle = '#2e2a22';
+                    ctx.font = 'bold 14px ' + SANS;
+                    ctx.fillText(fitText(ctx, s.name || '未知套装', w - 16), x + w / 2, y + 124);
+
+                    ctx.fillStyle = '#a5967f';
+                    ctx.font = '10px ' + SANS;
+                    ctx.fillText(fitText(ctx, s.pool || '', w - 16), x + w / 2, y + 144);
+
+                    // 进化胶囊
+                    var evo = sanitizeEvo(s);
+                    if (evo.total > 0) {
+                        var stars = '';
+                        for (var si2 = 0; si2 < evo.total; si2 += 1) stars += si2 < evo.count ? '★' : '☆';
+                        var evoLabel = stars + ' ' + evo.count + '次进化';
+                        var isMax = evo.count >= evo.total;
+                        var isOn = evo.count > 0;
+                        ctx.font = (isOn ? 'bold ' : '') + '10px ' + SANS;
+                        var pw = Math.min(w - 20, ctx.measureText(evoLabel).width + 16);
+                        var ph = 18;
+                        var pxPill = x + (w - pw) / 2;
+                        var pyPill = y + 162;
+                        if (isOn) {
+                            roundRectPath(ctx, pxPill, pyPill, pw, ph, 9);
+                            ctx.fillStyle = isMax ? '#f3e4bd' : '#f6efe0';
+                            ctx.fill();
+                            ctx.strokeStyle = isMax ? '#d4af5a' : '#dfd0a8';
+                            ctx.lineWidth = 1;
+                            ctx.stroke();
+                        }
+                        ctx.fillStyle = isMax ? '#8a6116' : (isOn ? '#8e6c2a' : '#b0a388');
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(fitText(ctx, evoLabel, pw - 8), x + w / 2, pyPill + ph / 2 + 0.5);
+                        ctx.textBaseline = 'top';
+                    }
+
+                    // 虚线分割
+                    var divY = y + h - 38;
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.setLineDash([2, 2]);
+                    ctx.moveTo(x + 10, divY);
+                    ctx.lineTo(x + w - 10, divY);
+                    ctx.strokeStyle = '#e0d6ba';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    ctx.restore();
+
+                    // 底栏抽数与齐套胶囊
+                    var metaY = divY + 10;
+                    ctx.textAlign = 'left';
+                    ctx.fillStyle = '#2e2a22';
+                    ctx.font = 'bold 14px ' + SANS;
+                    var drawStr = String(s.totalDrawNum || 0);
+                    ctx.fillText(drawStr, x + 12, metaY);
+                    var dw = ctx.measureText(drawStr).width;
+                    ctx.fillStyle = '#a5967f';
+                    ctx.font = '10px ' + SANS;
+                    ctx.fillText(' 抽', x + 12 + dw, metaY + 4);
+
+                    var ownedCnt2 = s.ownedClothCount || 0;
+                    var clothTotal2 = s.clothTotal || 0;
+                    var complete = clothTotal2 > 0 && ownedCnt2 >= clothTotal2;
+                    var chipText = complete ? '齐套✓' : (ownedCnt2 + '/' + clothTotal2 + '件');
+                    ctx.font = 'bold 11px ' + SANS;
+                    var cw = ctx.measureText(chipText).width + 16;
+                    var ch = 20;
+                    var cxChip = x + w - 10 - cw;
+                    var cyChip = metaY - 2;
+                    roundRectPath(ctx, cxChip, cyChip, cw, ch, 10);
+                    ctx.fillStyle = complete ? '#e3efdd' : '#efe9d8';
+                    ctx.fill();
+                    ctx.fillStyle = complete ? '#4e8a5e' : '#9a8c6a';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(chipText, cxChip + cw / 2, cyChip + ch / 2 + 0.5);
+                    ctx.textBaseline = 'top';
+                });
+
+                // 已展开卡片的单件明细条
+                row.details.forEach(function (det) {
+                    var s = det.suit;
+                    roundRectPath(ctx, ix, det.y, iw, det.h, 10);
+                    ctx.fillStyle = '#fffdf4';
+                    ctx.fill();
+                    ctx.strokeStyle = '#dfd5bc';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+
+                    var evo2 = sanitizeEvo(s);
+                    var evoTxt = evo2.total > 0 ? (' · 进化 ' + evo2.count + '/' + evo2.total) : '';
+                    ctx.textAlign = 'left';
+                    ctx.fillStyle = '#6d5f42';
+                    ctx.font = 'bold 12px ' + SANS;
+                    var padX = layout.CLOTH_PAD_X;
+                    var maxHeadW = Math.floor(iw * 0.45);
+                    var headPrefix = fitText(ctx, (s.name || '套装') + ' · 单件明细', maxHeadW);
+                    ctx.fillText(headPrefix, ix + padX, det.y + 11);
+                    var preW = ctx.measureText(headPrefix).width;
+                    ctx.fillStyle = '#9a8c6a';
+                    ctx.font = '11px ' + SANS;
+                    var summaryTxt = ' · 已共鸣 ' + (s.ownedClothCount || 0) + '/' + (s.clothTotal || 0) +
+                        ' 件 · 单件均耗 ' + (s.avgDrawNum || 0) + ' 抽' + evoTxt;
+                    ctx.fillText(fitText(ctx, summaryTxt, iw - padX * 2 - preW), ix + padX + preW, det.y + 12);
+
+                    var cloths = s.cloths || [];
+                    if (!cloths.length) {
+                        ctx.fillStyle = '#b0a388';
+                        ctx.font = '11px ' + SANS;
+                        ctx.fillText('暂无单件明细', ix + padX, det.y + 33);
+                        return;
+                    }
+                    cloths.forEach(function (c, k) {
+                        var cr = Math.floor(k / layout.CLOTH_COLS);
+                        var cc = k % layout.CLOTH_COLS;
+                        var cx2 = ix + padX + cc * (layout.CLOTH_SIZE + layout.CLOTH_GAP);
+                        var cy2 = det.y + 34 + cr * (layout.CLOTH_SIZE + layout.CLOTH_GAP);
+                        var cs = layout.CLOTH_SIZE;
+
+                        ctx.save();
+                        if (!c.owned) ctx.globalAlpha = 0.22;
+                        roundRectPath(ctx, cx2, cy2, cs, cs, 8);
+                        ctx.fillStyle = '#efe8d5';
+                        ctx.fill();
+                        ctx.clip();
+                        if (c.image && imgMap[c.image]) {
+                            drawImageCover(ctx, imgMap[c.image], cx2, cy2, cs, cs);
+                        }
+                        ctx.restore();
+
+                        // 角标: 重抽角标放左上角, 避免 3 位数抽数与右下初抽角标重叠
+                        ctx.font = 'bold 11px ' + SANS;
+                        if (c.owned) {
+                            var b1 = c.gift ? '赠' : String(c.drawNumFirst || 0);
+                            var b1w = Math.max(20, ctx.measureText(b1).width + 10);
+                            roundRectPath(ctx, cx2 + cs - b1w - 2, cy2 + cs - 19, b1w, 17, 6);
+                            ctx.fillStyle = '#e9c787';
+                            ctx.fill();
+                            ctx.fillStyle = '#4a3510';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            ctx.fillText(b1, cx2 + cs - b1w / 2 - 2, cy2 + cs - 10);
+                            if (c.drawNumSecond > 0) {
+                                var b2 = String(c.drawNumSecond);
+                                var b2w = Math.max(20, ctx.measureText(b2).width + 10);
+                                roundRectPath(ctx, cx2 + 2, cy2 + 2, b2w, 17, 6);
+                                ctx.fillStyle = '#ff9ec7';
+                                ctx.fill();
+                                ctx.fillStyle = '#5c1e38';
+                                ctx.fillText(b2, cx2 + 2 + b2w / 2, cy2 + 11);
+                            }
+                            ctx.textBaseline = 'top';
+                        } else {
+                            roundRectPath(ctx, cx2 + cs - 22, cy2 + cs - 19, 20, 17, 6);
+                            ctx.fillStyle = '#d8cfb4';
+                            ctx.fill();
+                            ctx.fillStyle = '#8d8062';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            ctx.fillText('—', cx2 + cs - 12, cy2 + cs - 10);
+                            ctx.textBaseline = 'top';
+                        }
+                    });
+                });
+            });
+        });
+
+        // 落款
+        ctx.fillStyle = '#2e2a22';
+        ctx.fillRect(ix, layout.footY, iw, 2);
+        ctx.fillStyle = '#9a8c6a';
+        ctx.font = '10px ' + SANS;
+        ctx.textAlign = 'left';
+        ctx.fillText(
+            'ARCHIVAL REGISTRY CODE: NK-' + (b.uid || '—') + ' · 生成于 ' + (d.generatedAt || ''),
+            ix,
+            layout.footY + 12
+        );
+        ctx.fillStyle = '#ab8a55';
+        ctx.font = 'bold 11px ' + SERIF;
+        ctx.textAlign = 'right';
+        ctx.fillText('★ CERTIFICATE OF COUTURE ★', ix + iw, layout.footY + 11);
+
+        return { canvas: canvas, dpr: dpr };
+    }
+
+    function dataUrlToBlob(dataUrl, fallbackMime) {
+        var parts = dataUrl.split(',');
+        var head = parts[0] || '';
+        var mimeMatch = head.match(/:([^;]+);/);
+        var mime = (mimeMatch && mimeMatch[1]) || fallbackMime;
+        var bin = atob(parts[1] || '');
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+    }
+
+    function canvasToBlobFast(canvas) {
+        var outPixels = canvas.width * canvas.height;
+        // 中小图走无损 PNG; 全量长图(>450万像素)走高质量 JPEG, 编码快 ~20 倍且体积压至 ~1MB
+        var useJpeg = outPixels > 4500000;
+        var mime = useJpeg ? 'image/jpeg' : 'image/png';
+        var ext = useJpeg ? '.jpg' : '.png';
+        var quality = useJpeg ? 0.92 : undefined;
+
+        function fallbackDataUrl() {
+            var du = canvas.toDataURL(mime, quality);
+            var blob = dataUrlToBlob(du, mime);
+            return { blob: blob, mime: blob.type || mime, ext: ext };
+        }
+
+        return new Promise(function (resolve, reject) {
+            if (typeof canvas.toBlob !== 'function') {
+                try { resolve(fallbackDataUrl()); } catch (e) { reject(e); }
+                return;
+            }
+            try {
+                canvas.toBlob(function (blob) {
+                    if (blob) {
+                        resolve({ blob: blob, mime: mime, ext: ext });
+                        return;
+                    }
+                    try { resolve(fallbackDataUrl()); } catch (e2) { reject(e2); }
+                }, mime, quality);
+            } catch (e) {
+                reject(e);
+            }
+        });
     }
 
     function saveBlob(blob, filename) {
+        var urlApi = window.URL || window.webkitURL;
+        var url = urlApi.createObjectURL(blob);
         var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
+        a.href = url;
         a.download = filename;
         document.body.appendChild(a);
         a.click();
         a.remove();
-        setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+        setTimeout(function () { urlApi.revokeObjectURL(url); }, 60000);
+    }
+
+    var modalUrl = null;
+    var modalResult = null;
+    function closeShareModal() {
+        var modal = document.getElementById('share-modal');
+        var img = document.getElementById('share-modal-img');
+        modal.hidden = true;
+        img.removeAttribute('src');
+        if (modalUrl) {
+            (window.URL || window.webkitURL).revokeObjectURL(modalUrl);
+            modalUrl = null;
+        }
+        modalResult = null;
+    }
+
+    function openShareModal(result) {
+        closeShareModal();
+        modalResult = result;
+        modalUrl = (window.URL || window.webkitURL).createObjectURL(result.blob);
+        var img = document.getElementById('share-modal-img');
+        img.src = modalUrl;
+        document.getElementById('share-modal').hidden = false;
+    }
+
+    (function wireShareModal() {
+        var modal = document.getElementById('share-modal');
+        document.getElementById('share-modal-close').addEventListener('click', closeShareModal);
+        document.getElementById('share-modal-dl').addEventListener('click', function () {
+            if (modalResult) saveBlob(modalResult.blob, modalResult.filename);
+        });
+        modal.addEventListener('click', function (e) {
+            if (e.target === modal) closeShareModal();
+        });
+    })();
+
+    function isMobileDevice() {
+        return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    }
+
+    function isInAppWebView() {
+        return /QQ\/|MicroMessenger|MQQBrowser/i.test(navigator.userAgent || '');
+    }
+
+    function deliverShareResult(result) {
+        if (isMobileDevice()) {
+            // QQ/微信内置 WebView 拦截 <a download> 且常不支持系统文件分享, 直接弹预览层方便长按保存
+            if (isInAppWebView()) {
+                openShareModal(result);
+                return Promise.resolve();
+            }
+            if (navigator.canShare && navigator.share) {
+                var file = null;
+                var canShareFiles = false;
+                try {
+                    file = [new File([result.blob], result.filename, { type: result.mime })];
+                    canShareFiles = Boolean(navigator.canShare({ files: file }));
+                } catch (e) {
+                    file = null;
+                    canShareFiles = false;
+                }
+                if (file && canShareFiles) {
+                    return navigator.share({ files: file }).catch(function (e) {
+                        if (e && e.name !== 'AbortError') openShareModal(result);
+                    });
+                }
+            }
+            openShareModal(result);
+            return Promise.resolve();
+        }
+        saveBlob(result.blob, result.filename);
+        return Promise.resolve();
+    }
+
+    function currentShareKey() {
+        return state.filter + '|' + Object.keys(state.openKeys).sort().join(',');
     }
 
     function shareImage() {
+        if (!state.data || state.sharing) return;
+        state.sharing = true;
         var btn = document.getElementById('share-btn');
         btn.disabled = true;
         var b = (state.data.base || {});
-        var filename = 'NIKI-COUTURE-' + (b.uid || 'share') + '.png';
-        ensureLib().then(function () {
-            toast('正在渲染分享图片...');
-            return waitImages(15000);
-        }).then(function () {
-            return html2canvas(app, {
-                scale: 2,
-                backgroundColor: '#efeadb',
-                useCORS: true,
-                logging: false,
-                imageTimeout: 10000
-            });
-        }).then(function (canvas) {
-            return new Promise(function (resolve, reject) {
-                canvas.toBlob(function (blob) {
-                    if (blob) resolve(blob); else reject(new Error('blob'));
-                }, 'image/png');
-            });
-        }).then(function (blob) {
-            var file;
-            try {
-                file = [new File([blob], filename, { type: 'image/png' })];
-            } catch (e) { file = null; }
-            if (file && navigator.canShare && navigator.canShare({ files: file })) {
-                return navigator.share({ files: file }).catch(function (e) {
-                    if (e && e.name !== 'AbortError') saveBlob(blob, filename);
-                });
-            }
-            saveBlob(blob, filename);
-        }).then(function () {
+        var filterSnap = state.filter;
+        var openSnap = Object.assign({}, state.openKeys);
+        var cacheKey = filterSnap + '|' + Object.keys(openSnap).sort().join(',');
+
+        function finish(msg) {
+            state.sharing = false;
             btn.disabled = false;
-            toast('分享图片已生成');
-        }).catch(function (e) {
-            btn.disabled = false;
-            toast(e && e.message === 'lib'
-                ? '导出库加载失败, 请检查网络后重试'
-                : '生成失败, 请稍后重试');
+            toast(msg);
+        }
+
+        if (state.shareCache && state.shareCache.key === cacheKey) {
+            deliverShareResult(state.shareCache).then(function () {
+                finish('分享图片已生成');
+            }, function () {
+                finish('生成失败, 请稍后重试');
+            });
+            return;
+        }
+
+        var visiblePools = collectVisiblePools(filterSnap);
+        var urls = [];
+        if (b.avatar) urls.push(b.avatar);
+        visiblePools.forEach(function (vp) {
+            vp.items.forEach(function (entry) {
+                if (entry.suit.preview) urls.push(entry.suit.preview);
+                if (openSnap[entry.openKey]) {
+                    (entry.suit.cloths || []).forEach(function (c) {
+                        if (c.image) urls.push(c.image);
+                    });
+                }
+            });
+        });
+
+        toast('正在准备图片…', true);
+        nextFrame().then(function () {
+            return loadImagesForShare(urls, function (done, total) {
+                toast('正在准备图片 (' + done + '/' + total + ')…', true);
+            });
+        }).then(function (imgMap) {
+            toast('正在绘制分享图片…', true);
+            return nextFrame().then(function () {
+                var layout = computeShareLayout(visiblePools, openSnap);
+                return drawShareCanvas(layout, imgMap, filterSnap);
+            });
+        }).then(function (rendered) {
+            return canvasToBlobFast(rendered.canvas).then(function (out) {
+                releaseCanvas(rendered.canvas);
+                var result = {
+                    key: cacheKey,
+                    blob: out.blob,
+                    mime: out.mime,
+                    filename: 'NIKI-COUTURE-' + (b.uid || 'share') + out.ext
+                };
+                if (currentShareKey() === cacheKey) {
+                    state.shareCache = result;
+                }
+                return deliverShareResult(result);
+            }, function (err) {
+                releaseCanvas(rendered.canvas);
+                throw err;
+            });
+        }).then(function () {
+            finish('分享图片已生成');
+        }).catch(function () {
+            finish('生成失败, 请稍后重试');
         });
     }
 
