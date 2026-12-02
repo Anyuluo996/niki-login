@@ -827,17 +827,17 @@ body {
 
     function computeShareLayout(visiblePools, openSnap) {
         var PAD_OUTER = 24;
-        var PAPER_W = 880;
+        var PAPER_W = 900;
         var PAD_X = 26;
-        var INNER_W = PAPER_W - PAD_X * 2; // 828
-        var COLS = 4;
+        var INNER_W = PAPER_W - PAD_X * 2; // 848
+        var COLS = 5;
         var GAP = 14;
-        var CARD_W = Math.floor((INNER_W - GAP * (COLS - 1)) / COLS); // 196
-        var CARD_H = 228;
-        var CLOTH_COLS = 11;
-        var CLOTH_SIZE = 62;
-        var CLOTH_GAP = 10;
-        var CLOTH_PAD_X = Math.floor((INNER_W - (CLOTH_COLS * CLOTH_SIZE + (CLOTH_COLS - 1) * CLOTH_GAP)) / 2);
+        var CARD_W = Math.floor((INNER_W - GAP * (COLS - 1)) / COLS); // 158
+        var CARD_PAD_X = 8;
+        var BASE_CARD_H = 238;
+        var CLOTH_COLS = 2;
+        var CLOTH_GAP = 8;
+        var CLOTH_SIZE = Math.floor((CARD_W - CARD_PAD_X * 2 - CLOTH_GAP * (CLOTH_COLS - 1)) / CLOTH_COLS); // 67
 
         var y = PAD_OUTER + 28; // 刊头起点
         var headerY = y;
@@ -854,19 +854,24 @@ body {
             for (var i = 0; i < vp.items.length; i += COLS) {
                 var slice = vp.items.slice(i, i + COLS);
                 var rowY = y;
-                y += CARD_H + GAP;
-                var details = [];
-                slice.forEach(function (entry) {
-                    if (openSnap[entry.openKey]) {
+                var rowH = BASE_CARD_H;
+                var rowItems = slice.map(function (entry) {
+                    var opened = Boolean(openSnap[entry.openKey]);
+                    var cardH = BASE_CARD_H;
+                    if (opened) {
                         var cloths = entry.suit.cloths || [];
-                        var dh = cloths.length
-                            ? (36 + Math.ceil(cloths.length / CLOTH_COLS) * CLOTH_SIZE + (Math.ceil(cloths.length / CLOTH_COLS) - 1) * CLOTH_GAP + 14)
-                            : 56;
-                        details.push({ suit: entry.suit, y: y, h: dh });
-                        y += dh + GAP;
+                        if (cloths.length) {
+                            var clothRows = Math.ceil(cloths.length / CLOTH_COLS);
+                            cardH = 290 + clothRows * CLOTH_SIZE + (clothRows - 1) * CLOTH_GAP + 10;
+                        } else {
+                            cardH = 316;
+                        }
                     }
+                    if (cardH > rowH) rowH = cardH;
+                    return { suit: entry.suit, openKey: entry.openKey, opened: opened, h: cardH };
                 });
-                rows.push({ y: rowY, items: slice, details: details });
+                rows.push({ y: rowY, h: rowH, items: rowItems });
+                y += rowH + GAP;
             }
             y += 12;
             sections.push({ pool: vp.pool, y: secY, rows: rows });
@@ -883,8 +888,8 @@ body {
 
         return {
             PAD_OUTER: PAD_OUTER, PAPER_W: PAPER_W, PAD_X: PAD_X, INNER_W: INNER_W,
-            COLS: COLS, GAP: GAP, CARD_W: CARD_W, CARD_H: CARD_H,
-            CLOTH_COLS: CLOTH_COLS, CLOTH_SIZE: CLOTH_SIZE, CLOTH_GAP: CLOTH_GAP, CLOTH_PAD_X: CLOTH_PAD_X,
+            COLS: COLS, GAP: GAP, CARD_W: CARD_W, CARD_PAD_X: CARD_PAD_X, BASE_CARD_H: BASE_CARD_H,
+            CLOTH_COLS: CLOTH_COLS, CLOTH_SIZE: CLOTH_SIZE, CLOTH_GAP: CLOTH_GAP,
             headerY: headerY, curatorY: curatorY, curatorH: curatorH,
             sections: sections, footY: footY, paperH: paperH, totalW: totalW, totalH: totalH
         };
@@ -1053,7 +1058,7 @@ body {
                     var x = ix + ci * (layout.CARD_W + layout.GAP);
                     var y = row.y;
                     var w = layout.CARD_W;
-                    var h = layout.CARD_H;
+                    var h = entry.h;
                     var touched = s.isCollected || s.touched;
 
                     roundRectPath(ctx, x, y, w, h, 12);
@@ -1067,8 +1072,8 @@ body {
                         ctx,
                         s.preview ? imgMap[s.preview] : null,
                         x + w / 2,
-                        y + 12 + 52,
-                        52,
+                        y + 10 + 58,
+                        58,
                         '#d5c8a2',
                         2,
                         touched ? 1 : 0.35,
@@ -1078,11 +1083,11 @@ body {
                     ctx.textAlign = 'center';
                     ctx.fillStyle = '#2e2a22';
                     ctx.font = 'bold 14px ' + SANS;
-                    ctx.fillText(fitText(ctx, s.name || '未知套装', w - 16), x + w / 2, y + 124);
+                    ctx.fillText(fitText(ctx, s.name || '未知套装', w - 16), x + w / 2, y + 135);
 
                     ctx.fillStyle = '#a5967f';
                     ctx.font = '10px ' + SANS;
-                    ctx.fillText(fitText(ctx, s.pool || '', w - 16), x + w / 2, y + 144);
+                    ctx.fillText(fitText(ctx, s.pool || '', w - 16), x + w / 2, y + 155);
 
                     // 进化胶囊
                     var evo = sanitizeEvo(s);
@@ -1093,10 +1098,10 @@ body {
                         var isMax = evo.count >= evo.total;
                         var isOn = evo.count > 0;
                         ctx.font = (isOn ? 'bold ' : '') + '10px ' + SANS;
-                        var pw = Math.min(w - 20, ctx.measureText(evoLabel).width + 16);
+                        var pw = Math.min(w - 16, ctx.measureText(evoLabel).width + 16);
                         var ph = 18;
                         var pxPill = x + (w - pw) / 2;
-                        var pyPill = y + 162;
+                        var pyPill = y + 173;
                         if (isOn) {
                             roundRectPath(ctx, pxPill, pyPill, pw, ph, 9);
                             ctx.fillStyle = isMax ? '#f3e4bd' : '#f6efe0';
@@ -1112,12 +1117,12 @@ body {
                     }
 
                     // 虚线分割
-                    var divY = y + h - 38;
+                    var divY = y + layout.BASE_CARD_H - 38;
                     ctx.save();
                     ctx.beginPath();
                     ctx.setLineDash([2, 2]);
-                    ctx.moveTo(x + 10, divY);
-                    ctx.lineTo(x + w - 10, divY);
+                    ctx.moveTo(x + 8, divY);
+                    ctx.lineTo(x + w - 8, divY);
                     ctx.strokeStyle = '#e0d6ba';
                     ctx.lineWidth = 1;
                     ctx.stroke();
@@ -1129,20 +1134,20 @@ body {
                     ctx.fillStyle = '#2e2a22';
                     ctx.font = 'bold 14px ' + SANS;
                     var drawStr = String(s.totalDrawNum || 0);
-                    ctx.fillText(drawStr, x + 12, metaY);
+                    ctx.fillText(drawStr, x + 10, metaY);
                     var dw = ctx.measureText(drawStr).width;
                     ctx.fillStyle = '#a5967f';
                     ctx.font = '10px ' + SANS;
-                    ctx.fillText(' 抽', x + 12 + dw, metaY + 4);
+                    ctx.fillText(' 抽', x + 10 + dw, metaY + 4);
 
                     var ownedCnt2 = s.ownedClothCount || 0;
                     var clothTotal2 = s.clothTotal || 0;
                     var complete = clothTotal2 > 0 && ownedCnt2 >= clothTotal2;
                     var chipText = complete ? '齐套✓' : (ownedCnt2 + '/' + clothTotal2 + '件');
                     ctx.font = 'bold 11px ' + SANS;
-                    var cw = ctx.measureText(chipText).width + 16;
+                    var cw = ctx.measureText(chipText).width + 14;
                     var ch = 20;
-                    var cxChip = x + w - 10 - cw;
+                    var cxChip = x + w - 8 - cw;
                     var cyChip = metaY - 2;
                     roundRectPath(ctx, cxChip, cyChip, cw, ch, 10);
                     ctx.fillStyle = complete ? '#e3efdd' : '#efe9d8';
@@ -1152,92 +1157,91 @@ body {
                     ctx.textBaseline = 'middle';
                     ctx.fillText(chipText, cxChip + cw / 2, cyChip + ch / 2 + 0.5);
                     ctx.textBaseline = 'top';
-                });
 
-                // 已展开卡片的单件明细条
-                row.details.forEach(function (det) {
-                    var s = det.suit;
-                    roundRectPath(ctx, ix, det.y, iw, det.h, 10);
-                    ctx.fillStyle = '#fffdf4';
-                    ctx.fill();
-                    ctx.strokeStyle = '#dfd5bc';
-                    ctx.lineWidth = 1;
-                    ctx.stroke();
+                    // 展开状态: 在卡片内部下方直接绘制两行摘要 + 2 列单件网格(与网页一致)
+                    if (entry.opened) {
+                        var padX = layout.CARD_PAD_X;
+                        var innerCardW = w - padX * 2;
+                        var sepY = y + layout.BASE_CARD_H + 2;
+                        ctx.fillStyle = '#e8e0c8';
+                        ctx.fillRect(x + padX, sepY, innerCardW, 1);
 
-                    var evo2 = sanitizeEvo(s);
-                    var evoTxt = evo2.total > 0 ? (' · 进化 ' + evo2.count + '/' + evo2.total) : '';
-                    ctx.textAlign = 'left';
-                    ctx.fillStyle = '#6d5f42';
-                    ctx.font = 'bold 12px ' + SANS;
-                    var padX = layout.CLOTH_PAD_X;
-                    var maxHeadW = Math.floor(iw * 0.45);
-                    var headPrefix = fitText(ctx, (s.name || '套装') + ' · 单件明细', maxHeadW);
-                    ctx.fillText(headPrefix, ix + padX, det.y + 11);
-                    var preW = ctx.measureText(headPrefix).width;
-                    ctx.fillStyle = '#9a8c6a';
-                    ctx.font = '11px ' + SANS;
-                    var summaryTxt = ' · 已共鸣 ' + (s.ownedClothCount || 0) + '/' + (s.clothTotal || 0) +
-                        ' 件 · 单件均耗 ' + (s.avgDrawNum || 0) + ' 抽' + evoTxt;
-                    ctx.fillText(fitText(ctx, summaryTxt, iw - padX * 2 - preW), ix + padX + preW, det.y + 12);
-
-                    var cloths = s.cloths || [];
-                    if (!cloths.length) {
-                        ctx.fillStyle = '#b0a388';
-                        ctx.font = '11px ' + SANS;
-                        ctx.fillText('暂无单件明细', ix + padX, det.y + 33);
-                        return;
-                    }
-                    cloths.forEach(function (c, k) {
-                        var cr = Math.floor(k / layout.CLOTH_COLS);
-                        var cc = k % layout.CLOTH_COLS;
-                        var cx2 = ix + padX + cc * (layout.CLOTH_SIZE + layout.CLOTH_GAP);
-                        var cy2 = det.y + 34 + cr * (layout.CLOTH_SIZE + layout.CLOTH_GAP);
-                        var cs = layout.CLOTH_SIZE;
-
-                        ctx.save();
-                        if (!c.owned) ctx.globalAlpha = 0.22;
-                        roundRectPath(ctx, cx2, cy2, cs, cs, 8);
-                        ctx.fillStyle = '#efe8d5';
-                        ctx.fill();
-                        ctx.clip();
-                        if (c.image && imgMap[c.image]) {
-                            drawImageCover(ctx, imgMap[c.image], cx2, cy2, cs, cs);
-                        }
-                        ctx.restore();
-
-                        // 角标: 重抽角标放左上角, 避免 3 位数抽数与右下初抽角标重叠
+                        var sumY = sepY + 10;
+                        ctx.textAlign = 'left';
+                        ctx.fillStyle = '#6d5f42';
                         ctx.font = 'bold 11px ' + SANS;
-                        if (c.owned) {
-                            var b1 = c.gift ? '赠' : String(c.drawNumFirst || 0);
-                            var b1w = Math.max(20, ctx.measureText(b1).width + 10);
-                            roundRectPath(ctx, cx2 + cs - b1w - 2, cy2 + cs - 19, b1w, 17, 6);
-                            ctx.fillStyle = '#e9c787';
-                            ctx.fill();
-                            ctx.fillStyle = '#4a3510';
-                            ctx.textAlign = 'center';
-                            ctx.textBaseline = 'middle';
-                            ctx.fillText(b1, cx2 + cs - b1w / 2 - 2, cy2 + cs - 10);
-                            if (c.drawNumSecond > 0) {
-                                var b2 = String(c.drawNumSecond);
-                                var b2w = Math.max(20, ctx.measureText(b2).width + 10);
-                                roundRectPath(ctx, cx2 + 2, cy2 + 2, b2w, 17, 6);
-                                ctx.fillStyle = '#ff9ec7';
-                                ctx.fill();
-                                ctx.fillStyle = '#5c1e38';
-                                ctx.fillText(b2, cx2 + 2 + b2w / 2, cy2 + 11);
-                            }
-                            ctx.textBaseline = 'top';
+                        var headLabel = '单件明细';
+                        ctx.fillText(headLabel, x + padX, sumY);
+                        var headW = ctx.measureText(headLabel).width;
+                        ctx.fillStyle = '#9a8c6a';
+                        ctx.font = '11px ' + SANS;
+                        var line1Tail = ' · 已共鸣 ' + ownedCnt2 + '/' + clothTotal2 + ' 件';
+                        ctx.fillText(fitText(ctx, line1Tail, innerCardW - headW), x + padX + headW, sumY);
+
+                        var evoTxt = evo.total > 0 ? (' · 进化 ' + evo.count + '/' + evo.total) : '';
+                        var line2 = '单件均耗 ' + (s.avgDrawNum || 0) + ' 抽' + evoTxt;
+                        ctx.fillText(fitText(ctx, line2, innerCardW), x + padX, sumY + 16);
+
+                        var cloths = s.cloths || [];
+                        var gridY = y + 290;
+                        if (!cloths.length) {
+                            ctx.fillStyle = '#b0a388';
+                            ctx.font = '11px ' + SANS;
+                            ctx.fillText('暂无单件明细', x + padX, gridY);
                         } else {
-                            roundRectPath(ctx, cx2 + cs - 22, cy2 + cs - 19, 20, 17, 6);
-                            ctx.fillStyle = '#d8cfb4';
-                            ctx.fill();
-                            ctx.fillStyle = '#8d8062';
-                            ctx.textAlign = 'center';
-                            ctx.textBaseline = 'middle';
-                            ctx.fillText('—', cx2 + cs - 12, cy2 + cs - 10);
-                            ctx.textBaseline = 'top';
+                            cloths.forEach(function (c, k) {
+                                var cr = Math.floor(k / layout.CLOTH_COLS);
+                                var cc = k % layout.CLOTH_COLS;
+                                var cx2 = x + padX + cc * (layout.CLOTH_SIZE + layout.CLOTH_GAP);
+                                var cy2 = gridY + cr * (layout.CLOTH_SIZE + layout.CLOTH_GAP);
+                                var cs = layout.CLOTH_SIZE;
+
+                                ctx.save();
+                                if (!c.owned) ctx.globalAlpha = 0.22;
+                                roundRectPath(ctx, cx2, cy2, cs, cs, 8);
+                                ctx.fillStyle = '#efe8d5';
+                                ctx.fill();
+                                ctx.clip();
+                                if (c.image && imgMap[c.image]) {
+                                    drawImageCover(ctx, imgMap[c.image], cx2, cy2, cs, cs);
+                                }
+                                ctx.restore();
+
+                                // 角标: 重抽角标放左上角, 避免 3 位数抽数与右下初抽角标重叠
+                                ctx.font = 'bold 11px ' + SANS;
+                                if (c.owned) {
+                                    var b1 = c.gift ? '赠' : String(c.drawNumFirst || 0);
+                                    var b1w = Math.max(20, ctx.measureText(b1).width + 10);
+                                    roundRectPath(ctx, cx2 + cs - b1w - 2, cy2 + cs - 19, b1w, 17, 6);
+                                    ctx.fillStyle = '#e9c787';
+                                    ctx.fill();
+                                    ctx.fillStyle = '#4a3510';
+                                    ctx.textAlign = 'center';
+                                    ctx.textBaseline = 'middle';
+                                    ctx.fillText(b1, cx2 + cs - b1w / 2 - 2, cy2 + cs - 10);
+                                    if (c.drawNumSecond > 0) {
+                                        var b2 = String(c.drawNumSecond);
+                                        var b2w = Math.max(20, ctx.measureText(b2).width + 10);
+                                        roundRectPath(ctx, cx2 + 2, cy2 + 2, b2w, 17, 6);
+                                        ctx.fillStyle = '#ff9ec7';
+                                        ctx.fill();
+                                        ctx.fillStyle = '#5c1e38';
+                                        ctx.fillText(b2, cx2 + 2 + b2w / 2, cy2 + 11);
+                                    }
+                                    ctx.textBaseline = 'top';
+                                } else {
+                                    roundRectPath(ctx, cx2 + cs - 22, cy2 + cs - 19, 20, 17, 6);
+                                    ctx.fillStyle = '#d8cfb4';
+                                    ctx.fill();
+                                    ctx.fillStyle = '#8d8062';
+                                    ctx.textAlign = 'center';
+                                    ctx.textBaseline = 'middle';
+                                    ctx.fillText('—', cx2 + cs - 12, cy2 + cs - 10);
+                                    ctx.textBaseline = 'top';
+                                }
+                            });
                         }
-                    });
+                    }
                 });
             });
         });
