@@ -228,6 +228,19 @@ class TestAssetUpload:
         assert client.get("/niki/gacha/asset/cloth/..%2Frt.webp").status_code in (400, 404)
 
 
+class TestIconAssets:
+    def test_icon_served_from_image_static(self, client):
+        got = client.get("/niki/gacha/asset/icon/星冕.webp")
+        assert got.status_code == 200
+        assert got.headers["content-type"].startswith("image/webp")
+        assert got.headers["cache-control"] == "public, max-age=604800"
+
+    def test_icon_rejects_bad_name_and_missing(self, client):
+        assert client.get("/niki/gacha/asset/icon/nope.webp").status_code == 404
+        assert client.get("/niki/gacha/asset/icon/x.gif").status_code == 400
+        assert client.get("/niki/gacha/asset/icon/..%2Fx.webp").status_code in (400, 404)
+
+
 class TestBatchUpload:
     def test_batch_roundtrip(self, client):
         files = [
@@ -360,8 +373,8 @@ def test_page_html_includes_evolution_display(client):
     assert resp.status_code == 200
     html = resp.text
     assert "sanitizeEvo" in html
-    assert "次进化" in html
-    assert "card-evo" in html
+    assert "进化" in html
+    assert "evoStr" in html
 
 
 def test_page_html_share_engine_safety_contract(client):
@@ -374,14 +387,14 @@ def test_page_html_share_engine_safety_contract(client):
     assert "<script src=" not in html
     assert "html2canvas" not in html
     assert "__nikiShareStats" not in html
-    # 关键健壮性守卫: 原生绘制 / 惰性明细 / 跨域检查 / 显存释放 / 降级编码 / 移动端预览弹窗
+    # 关键健壮性守卫: 原生绘制 / DOM 图复用 / 资产同源化 / 跨域检查 / objectURL 释放 / 预览弹窗
     for marker in (
-        "drawShareCanvas",
-        "detailBuilt",
+        "drawSharePage",
+        "collectDomImages",
+        "assetUrl",
         "isSameOriginUrl",
-        "releaseCanvas",
-        "dataUrlToBlob",
-        "openShareModal",
+        "revokeShareUrls",
+        "share-dialog",
     ):
         assert marker in html
 

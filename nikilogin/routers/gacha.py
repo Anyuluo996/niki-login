@@ -262,6 +262,21 @@ async def gacha_asset_batch(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "stored": stored, "failed": failed}, headers=_NO_STORE)
 
 
+_ICON_DIR = _TEMPLATE_DIR / "images" / "icon"
+
+
+@router.get("/niki/gacha/asset/icon/{fname}")
+async def gacha_asset_icon(fname: str):
+    """星级等模板内置图标(随镜像分发的只读静态文件, 固定路径长缓存)。"""
+    if not _FNAME_RE.match(fname) or ".." in fname or not fname.lower().endswith((".webp", ".png")):
+        return JSONResponse({"error": "bad_request"}, status_code=400, headers=_NO_STORE)
+    path = _ICON_DIR / fname
+    if not path.is_file():
+        return JSONResponse({"error": "not_found"}, status_code=404, headers=_NO_STORE)
+    media = "image/webp" if fname.lower().endswith(".webp") else "image/png"
+    return FileResponse(path, media_type=media, headers={"cache-control": "public, max-age=604800"})
+
+
 @router.get("/niki/gacha/asset/{folder}/{fname}")
 async def gacha_asset(folder: str, fname: str):
     if not _FOLDER_RE.match(folder) or not _FNAME_RE.match(fname) or ".." in fname:
