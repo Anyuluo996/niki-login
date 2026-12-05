@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
+import json
 import re
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .. import gacha, gacha_pull
 from ..settings import settings
@@ -62,11 +64,12 @@ def _sig_ok(scope: str, token: str, ts: int, sig: str) -> bool:
     return _verify_sig(settings.shared_secret, [scope, token, str(ts)], sig, ts=ts, ttl_s=settings.sig_ttl_s)
 
 
-def _asset_key_list(payload: dict) -> list[str]:
-    """从 payload 提取全部资产 key(folder/fname),供服务端算缺失清单。
+def _asset_key_list(payload: dict, details: dict | None = None) -> list[str]:
+    """从 payload + 明细提取全部资产 key(folder/fname),供服务端算缺失清单。
 
     对畸形 payload 做类型防御(签名方是可信 bot, 但防御成本为零);
-    同一资产复用去重, 避免 missing 清单重复上传。
+    同一资产复用去重, 避免 missing 清单重复上传。未抽取套装的明细
+    不在 payload 里, 它们的图标 key 从 details 补齐(push 时一并拉取)。
     """
     keys: list[str] = []
 
@@ -96,6 +99,15 @@ def _asset_key_list(payload: dict) -> list[str]:
                         k = _key("cloth", cloth.get("image") or "")
                         if k:
                             keys.append(k)
+    if isinstance(details, dict):
+        for cloths in details.values():
+            if not isinstance(cloths, list):
+                continue
+            for cloth in cloths:
+                if isinstance(cloth, dict):
+                    k = _key("cloth", cloth.get("image") or "")
+                    if k:
+                        keys.append(k)
     base = payload.get("base")
     if isinstance(base, dict):
         k = _key("avatar", base.get("avatar") or "")
@@ -109,10 +121,12 @@ class _PushPayload(BaseModel):
 
     token: str = Field(min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_\-]{16,64}$")
     payload: dict = Field(description="页面数据(资产 URL 用相对路径 /niki/gacha/asset/...)")
-    # 资产清单: key("cloth/xxx.webp") → 官方 CDN 源 URL;缺失项由服务端后台自拉取
+    # 资产清单: key("cloth/xxx_128.webp") → 官方 CDN 源 URL;缺失项由服务端后台自拉取
     assets: dict[str, str] = Field(default_factory=dict, description="资产清单, ≤2000 项")
     # 用户头像(单个小文件, bot 直传字节 —— 服务端无从拉取)
     avatar_b64: str = Field(default="", max_length=4 * 1024 * 1024)
+    # 未抽取套装的逐件明细(suit id → cloths), /suit/{id} 惰性下发
+    details: dict = Field(default_factory=dict)
     ts: int
     sig: str = Field(default="")
 
@@ -153,7 +167,8 @@ async def gacha_push(request: Request) -> JSONResponse:
                 gacha.store_asset("avatar", fname, avatar)
 
     gacha.save_page(item.token, item.payload)
-    keys = _asset_key_list(item.payload)
+    gacha.save_details(item.token, item.details)
+    keys = _asset_key_list(item.payload, item.details)
     missing = gacha.missing_assets(keys)
     # 有源 URL 且源在白名单的缺失项 → 后台自拉取;其余(无清单/源非法)回给插件
     pullable = [(k, item.assets[k]) for k in missing if k in item.assets and gacha_pull.source_allowed(item.assets[k])]
@@ -290,12 +305,34 @@ async def gacha_asset(folder: str, fname: str):
     return FileResponse(path, media_type=media, headers={"cache-control": f"public, max-age={cache_hours}"})
 
 
+def _json_maybe_gzip(request: Request, payload: dict, status_code: int = 200) -> Response:
+    """大 JSON 紧凑序列化 + 按协商压缩; 只用于 /data /suit 两读路径。"""
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    headers = dict(_NO_STORE)
+    headers["vary"] = "Accept-Encoding"
+    if len(body) > 1024 and "gzip" in request.headers.get("accept-encoding", "").lower():
+        body = gzip.compress(body)
+        headers["content-encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers, status_code=status_code)
+
+
 @router.get("/niki/gacha/{token}/data")
-async def gacha_page_data(token: str):
+async def gacha_page_data(token: str, request: Request):
     payload = gacha.get_page(token)
     if payload is None:
         return JSONResponse({"error": "expired"}, status_code=404, headers=_NO_STORE)
-    return JSONResponse(payload, headers=_NO_STORE)
+    return _json_maybe_gzip(request, payload)
+
+
+@router.get("/niki/gacha/{token}/suit/{sid}")
+async def gacha_page_suit(token: str, sid: str, request: Request):
+    """未抽取套装的逐件明细(payload 里省略, 按需下发)。"""
+    if not sid.isdigit() or gacha.get_page(token) is None:
+        return JSONResponse({"error": "expired"}, status_code=404, headers=_NO_STORE)
+    cloths = gacha.get_detail(token, sid)
+    if cloths is None:
+        return JSONResponse({"error": "not_found"}, status_code=404, headers=_NO_STORE)
+    return _json_maybe_gzip(request, {"cloths": cloths})
 
 
 @router.get("/niki/gacha/{token}")

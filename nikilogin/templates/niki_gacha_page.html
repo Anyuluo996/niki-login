@@ -772,6 +772,7 @@ dialog.modal::backdrop {
 }
 
 .piece-card.dim { opacity: 0.45; }
+.dlg-loading { font-size: 13px; color: var(--muted); text-align: center; padding: 40px 0; }
 .piece-card img { inline-size: 54px; block-size: 54px; object-fit: contain; display: block; border-radius: 999px; padding: 7px; background: #ffffff; border: 1px solid var(--border); }
 .piece-type { font-size: 11px; color: var(--muted); }
 
@@ -1061,9 +1062,33 @@ dialog.modal::backdrop {
         expiredEl.hidden = false;
     }
 
+    var DATA_BASE = '';
+
+    function loadSuitDetail(s, onReady) {
+        if ((s.cloths || []).length || !(s.clothTotal > 0) || s.id == null || s.detailFailed) { onReady(); return; }
+        if (!loadSuitDetail.pending) loadSuitDetail.pending = {};
+        if (loadSuitDetail.pending[s.id]) {
+            loadSuitDetail.pending[s.id].push(onReady);
+            return;
+        }
+        loadSuitDetail.pending[s.id] = [onReady];
+        fetch(DATA_BASE + '/suit/' + s.id, { cache: 'no-store' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+                if (d && d.cloths && d.cloths.length) s.cloths = d.cloths;
+                else s.detailFailed = true;
+            })
+            .catch(function () { s.detailFailed = true; })
+            .then(function () {
+                var waiters = loadSuitDetail.pending[s.id] || [];
+                delete loadSuitDetail.pending[s.id];
+                waiters.forEach(function (fn) { fn(); });
+            });
+    }
+
     function init() {
-        var basePath = location.pathname.replace(/\/+$/, '');
-        var dataUrl = basePath + '/data';
+        DATA_BASE = location.pathname.replace(/\/+$/, '');
+        var dataUrl = DATA_BASE + '/data';
         fetch(dataUrl, { cache: 'no-store' })
             .then(function (r) {
                 if (r.status === 404) throw new Error('expired');
@@ -1480,6 +1505,14 @@ dialog.modal::backdrop {
             cell.appendChild(el('span', 'mnum mono ' + tier, partNumText(c, hasDetails, s)));
             strip.appendChild(cell);
         });
+        if (!cloths.length && (s.clothTotal > 0)) {
+            for (var ph = 0; ph < s.clothTotal; ph++) {
+                var pcell = el('span', 'mcell');
+                pcell.appendChild(el('span', 'mtile none dim'));
+                pcell.appendChild(el('span', 'mnum mono none', '·'));
+                strip.appendChild(pcell);
+            }
+        }
         foot.appendChild(strip);
 
         var btn = el('button', 'sc-inspect-btn', '明细');
@@ -1535,6 +1568,16 @@ dialog.modal::backdrop {
         state.modalIdx = idx;
         var entry = state.visibleList[idx];
         var s = entry.suit;
+        if (!(s.cloths || []).length && (s.clothTotal > 0) && s.id != null && !s.detailFailed) {
+            var dlgLoading = document.getElementById('detail-dialog');
+            document.getElementById('dlg-title').textContent = s.name || '套装详情';
+            var bodyLoading = document.getElementById('dlg-body');
+            bodyLoading.textContent = '';
+            bodyLoading.appendChild(el('p', 'dlg-loading mono', '单件明细载入中…'));
+            if (!dlgLoading.open) dlgLoading.showModal();
+            loadSuitDetail(s, function () { openSuitDialog(idx); });
+            return;
+        }
         var dlg = document.getElementById('detail-dialog');
         document.getElementById('dlg-title').textContent = s.name || '套装详情';
         document.getElementById('dlg-prev').disabled = idx <= 0;
@@ -1878,13 +1921,16 @@ dialog.modal::backdrop {
         var PART_ROW_H = SHARE_ICON + 13;
         var rows = Math.max(1, Math.ceil(pageItems.length / COLS));
         // 每行高度按该行最多部件数自适应, 避免整页统一高度留白
+        // 未抽取套装按 clothTotal 占位圈计高
         var rowGeo = [];
         var curY = 0;
         for (var ri = 0; ri < rows; ri++) {
             var maxParts = 0;
             for (var ci = 0; ci < COLS; ci++) {
                 var rowItem = pageItems[ri * COLS + ci];
-                if (rowItem) maxParts = Math.max(maxParts, (rowItem.suit.cloths || []).length);
+                if (!rowItem) continue;
+                var itemParts = (rowItem.suit.cloths || []).length || (rowItem.suit.clothTotal || 0);
+                maxParts = Math.max(maxParts, itemParts);
             }
             var pr = Math.max(1, Math.ceil(maxParts / perRow));
             var rh = 54 + pr * PART_ROW_H + 8;
@@ -1962,6 +2008,12 @@ dialog.modal::backdrop {
         pageItems.forEach(function (entry, i) {
             var s = entry.suit;
             var cloths = s.cloths || [];
+            if (!cloths.length && (s.clothTotal > 0)) {
+                cloths = [];
+                for (var ph = 0; ph < s.clothTotal; ph++) {
+                    cloths.push({ drawNumFirst: 0, drawNumSecond: 0, gift: false, owned: false, image: '' });
+                }
+            }
             var hasDetails = cloths.some(function (c) { return (c.drawNumFirst || 0) > 0 || c.gift; });
             var col = i % COLS;
             var row = Math.floor(i / COLS);
@@ -2093,7 +2145,10 @@ dialog.modal::backdrop {
             var urls = baseUrls.slice();
             pageItems.forEach(function (e) {
                 if (e.suit.preview) urls.push(e.suit.preview);
-                (e.suit.cloths || []).forEach(function (c) { if (c.image) urls.push(c.image); });
+                // 未抽取套装画占位空圈, 不为它拉图标
+                if (e.suit.touched) {
+                    (e.suit.cloths || []).forEach(function (c) { if (c.image) urls.push(c.image); });
+                }
             });
             // 进度提示节流: 每张图都写 DOM 会拖慢上千张图的加载
             var lastTick = 0;

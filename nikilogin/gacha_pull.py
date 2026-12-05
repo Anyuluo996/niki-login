@@ -2,12 +2,15 @@
 
 push 请求带资产清单(key → 源 URL),服务端对缺失项后台拉取 ——
 bot 侧不再下载/转换/上传任何资产文件,冷引导成本挪到服务端并异步化。
+文件名的 `_w数字` 尾段即目标边长(与插件页面资产名同约定),按段缩放;
+裸 `_数字` 结尾的官方旧名不做尺寸解析。
 """
 
 from __future__ import annotations
 
 import asyncio
 import io
+import re
 from collections.abc import Callable
 
 import aiohttp
@@ -18,9 +21,19 @@ from .utils.logger import logger
 
 _DOWNLOAD_TIMEOUT_S = 30.0
 _DOWNLOAD_CONCURRENCY = 16
+_DEFAULT_MAX_SIDE = 256
+
+_SIZE_SUFFIX_RE = re.compile(r"_w(\d+)\.webp\Z")
 
 # 进行中的拉取 key: 重叠推送去重;失败移除, 下一次 push 的清单会再次列入(自然重试)
 _PENDING: set[str] = set()
+
+
+def fname_max_side(fname: str) -> int:
+    m = _SIZE_SUFFIX_RE.search(fname)
+    if not m:
+        return _DEFAULT_MAX_SIDE
+    return min(512, max(32, int(m.group(1))))
 
 
 def _convert_png_bytes_to_webp(data: bytes, max_side: int = 256, quality: int = 80) -> bytes | None:
@@ -67,10 +80,10 @@ async def download_assets(items: list[tuple[str, str]], store_fn: Callable[[str,
                 logger.debug(f"[NIKI-LOGIN] 资产下载失败 {key}: {err!r}")
                 return False
             loop = asyncio.get_running_loop()
-            webp = await loop.run_in_executor(None, _convert_png_bytes_to_webp, raw)
+            folder, _, fname = key.partition("/")
+            webp = await loop.run_in_executor(None, _convert_png_bytes_to_webp, raw, fname_max_side(fname))
             if webp is None:
                 return False
-            folder, _, fname = key.partition("/")
             return bool(await loop.run_in_executor(None, store_fn, folder, fname, webp))
 
         try:

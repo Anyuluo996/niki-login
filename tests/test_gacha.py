@@ -72,12 +72,14 @@ def _setup(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "shared_secret", SECRET)
     monkeypatch.setattr(settings, "sig_ttl_s", 300)
     monkeypatch.setattr(settings, "gacha_asset_dir", str(tmp_path / "assets"))
-    # 重置模块级状态(资产索引/页面缓存), 指向临时目录
+    # 重置模块级状态(资产索引/页面缓存/明细缓存), 指向临时目录
     monkeypatch.setattr(gacha_mod, "_ASSET_INIT", False)
     monkeypatch.setattr(gacha_mod, "_KNOWN_ASSETS", set())
     gacha_mod._PAGES.clear()
+    gacha_mod._DETAILS.clear()
     yield
     gacha_mod._PAGES.clear()
+    gacha_mod._DETAILS.clear()
 
 
 @pytest.fixture
@@ -93,6 +95,7 @@ def _push(
     sig: str | None = None,
     assets: dict | None = None,
     avatar_b64: str = "",
+    details: dict | None = None,
 ) -> dict:
     ts = int(time.time())
     body = {
@@ -100,6 +103,7 @@ def _push(
         "payload": payload if payload is not None else _payload(),
         "assets": assets or {},
         "avatar_b64": avatar_b64,
+        "details": details or {},
         "ts": ts,
         "sig": sig if sig is not None else _sig(["gacha", token, str(ts)]),
     }
@@ -365,6 +369,52 @@ class TestPullModel:
         # 白名单外的键回给插件(leftover), 不入拉取队列
         assert "cloth/c_a.webp" in body["missing"]
         assert body["pull_queued"] == 3
+
+
+class TestSuitDetails:
+    """未抽取套装明细: push 随带存储, /suit/{id} 惰性下发, 图标 key 计入缺失清单。"""
+
+    def test_push_stores_details_and_missing_includes_them(self, client):
+        payload = _payload()
+        payload["pools"][0]["suits"][0]["cloths"] = []
+        details = {"1": [{"name": "头部", "image": "/niki/gacha/asset/cloth/c_a.webp", "owned": False}]}
+        body = _push(client, payload=payload, details=details)
+        assert body["ok"] is True
+        # payload cloths 已空, c_a.webp 的 key 仍因明细被列入缺失清单
+        assert "cloth/c_a.webp" in body["missing"]
+        got = client.get(f"/niki/gacha/{TOKEN}/suit/1")
+        assert got.status_code == 200
+        assert got.json()["cloths"][0]["name"] == "头部"
+
+    def test_suit_route_not_found_cases(self, client):
+        _push(client)
+        assert client.get(f"/niki/gacha/{TOKEN}/suit/999").status_code == 404
+        assert client.get(f"/niki/gacha/{TOKEN}/suit/abc").status_code == 404
+        assert client.get("/niki/gacha/nosuchtoken000000/suit/1").status_code == 404
+
+    def test_data_gzip_negotiation(self, client):
+        payload = _payload()
+        suit = payload["pools"][0]["suits"][0]
+        suit["cloths"] = [
+            {"name": f"件{i}", "image": f"/niki/gacha/asset/cloth/big_{i}.webp", "owned": True} for i in range(60)
+        ]
+        _push(client, payload=payload)
+        plain = client.get(f"/niki/gacha/{TOKEN}/data", headers={"accept-encoding": "identity"})
+        assert plain.headers.get("content-encoding") is None
+        gz = client.get(f"/niki/gacha/{TOKEN}/data", headers={"accept-encoding": "gzip"})
+        assert gz.headers.get("content-encoding") == "gzip"
+        assert gz.headers.get("vary") == "Accept-Encoding"
+
+
+def test_fname_max_side():
+    from nikilogin.gacha_pull import fname_max_side
+
+    assert fname_max_side("c_1_w128.webp") == 128
+    assert fname_max_side("s_1_w192.webp") == 192
+    assert fname_max_side("c_1.webp") == 256
+    assert fname_max_side("c_1_w9999.webp") == 512
+    assert fname_max_side("c_1_w0.webp") == 32
+    assert fname_max_side("c_201_0.webp") == 256
 
 
 def test_page_html_includes_evolution_display(client):

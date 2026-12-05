@@ -17,6 +17,7 @@ from .utils.logger import logger
 
 GACHA_TTL_S = settings.gacha_ttl_s  # 与插件侧口径一致
 _PAGES: TimedCache = TimedCache(timeout_s=GACHA_TTL_S, maxsize=500)
+_DETAILS: TimedCache = TimedCache(timeout_s=GACHA_TTL_S, maxsize=500)
 
 _FOLDERS = ("cloth", "suit", "avatar")
 
@@ -60,6 +61,15 @@ def save_page(token: str, payload: dict) -> None:
 
 def get_page(token: str) -> dict | None:
     return _PAGES.get(token)
+
+
+def save_details(token: str, details: dict) -> None:
+    if details:
+        _DETAILS.set(token, details)
+
+
+def get_detail(token: str, sid: str) -> list | None:
+    return (_DETAILS.get(token) or {}).get(sid)
 
 
 def known_assets() -> set[str]:
