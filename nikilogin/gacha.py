@@ -23,6 +23,9 @@ _FOLDERS = ("cloth", "suit", "avatar")
 
 # 已落盘资产索引(folder/fname),启动时扫盘重建,上传后追加 —— 推送时据此返回缺失清单
 _KNOWN_ASSETS: set[str] = set()
+# 分 folder 计数(启动扫盘与新增时增量维护)——并发放大下遍历 set 统计会被
+# 并发 add 打出 "Set changed size during iteration", 曾让整批自拉取任务死亡
+_FOLDER_COUNTS: dict[str, int] = {}
 
 _ASSET_INIT = False
 
@@ -39,9 +42,12 @@ def _init_asset_dirs() -> None:
     for folder in _FOLDERS:
         path = _asset_dir(folder)
         path.mkdir(parents=True, exist_ok=True)
+        n = 0
         for f in path.iterdir():
             if f.is_file():
                 _KNOWN_ASSETS.add(f"{folder}/{f.name}")
+                n += 1
+        _FOLDER_COUNTS[folder] = n
     _ASSET_INIT = True
     logger.info(f"[NIKI-LOGIN] gacha 资产索引就绪, 共 {len(_KNOWN_ASSETS)} 个文件 dir={settings.gacha_asset_dir}")
 
@@ -102,8 +108,7 @@ def store_asset(folder: str, fname: str, data: bytes) -> bool:
     key = f"{folder}/{fname}"
     if key in _KNOWN_ASSETS and folder != "avatar":
         return True
-    total = sum(1 for k in _KNOWN_ASSETS if k.startswith(f"{folder}/"))
-    if total >= MAX_ASSET_FILES:
+    if _FOLDER_COUNTS.get(folder, 0) >= MAX_ASSET_FILES:
         logger.warning(f"[NIKI-LOGIN] gacha 资产数达上限 {MAX_ASSET_FILES}, 拒绝新增 folder={folder}")
         return False
     base = _asset_dir(folder)
@@ -120,5 +125,7 @@ def store_asset(folder: str, fname: str, data: bytes) -> bool:
         except OSError:
             pass
         return False
-    _KNOWN_ASSETS.add(key)
+    if key not in _KNOWN_ASSETS:
+        _KNOWN_ASSETS.add(key)
+        _FOLDER_COUNTS[folder] = _FOLDER_COUNTS.get(folder, 0) + 1
     return True

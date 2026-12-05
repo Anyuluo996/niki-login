@@ -417,6 +417,27 @@ def test_fname_max_side():
     assert fname_max_side("c_201_0.webp") == 256
 
 
+def test_store_asset_concurrent_no_set_race():
+    """并发 store_asset 曾因遍历 _KNOWN_ASSETS 统计撞上并发 add 而炸整批拉取, 此为防回归。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    errors: list[Exception] = []
+
+    def store(i: int) -> bool:
+        try:
+            return gacha_mod.store_asset("cloth", f"race_{i}.webp", b"x")
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(store, range(400)))
+
+    assert not errors, errors[:3]
+    assert all(results)
+    assert gacha_mod._FOLDER_COUNTS["cloth"] >= 400
+
+
 def test_page_html_includes_evolution_display(client):
     _push(client)
     resp = client.get(f"/niki/gacha/{TOKEN}")

@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import gzip
 import json
@@ -175,7 +174,7 @@ async def gacha_push(request: Request) -> JSONResponse:
     if pullable:
         queued = gacha_pull.queue_asset_downloads(pullable)
         if queued:
-            asyncio.create_task(gacha_pull.download_assets(queued, gacha.store_asset))
+            gacha_pull.spawn_download(queued, gacha.store_asset)
     pulled_keys = {k for k, _ in pullable}
     leftover = [k for k in missing if k not in pulled_keys]
     logger.info(

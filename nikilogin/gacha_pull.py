@@ -87,12 +87,24 @@ async def download_assets(items: list[tuple[str, str]], store_fn: Callable[[str,
             return bool(await loop.run_in_executor(None, store_fn, folder, fname, webp))
 
         try:
-            results = await asyncio.gather(*(one(k, u) for k, u in items))
-            ok = sum(1 for r in results if r)
+            results = await asyncio.gather(*(one(k, u) for k, u in items), return_exceptions=True)
+            ok = sum(1 for r in results if r is True)
         finally:
             _PENDING.difference_update(k for k, _ in items)
     logger.info(f"[NIKI-LOGIN] 资产自拉取完成: {ok}/{len(items)}")
     return ok
+
+
+async def _download_guarded(items: list[tuple[str, str]], store_fn: Callable[[str, str, bytes], bool]) -> None:
+    try:
+        await download_assets(items, store_fn)
+    except Exception:
+        logger.exception("[NIKI-LOGIN] 资产自拉取任务异常终止, 剩余项待下次 push 重试")
+
+
+def spawn_download(items: list[tuple[str, str]], store_fn: Callable[[str, str, bytes], bool]) -> None:
+    """后台自拉取;裸 create_task 的异常没人 await 会被静默吞掉, 必须兜底记日志。"""
+    asyncio.create_task(_download_guarded(items, store_fn))
 
 
 def source_allowed(url: str) -> bool:
